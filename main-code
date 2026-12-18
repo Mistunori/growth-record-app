@@ -696,16 +696,13 @@ function getActualLastRow_(sh, firstDataSheetRow) {
  */
 function fillFormulas() {
   requireAdmin_();
-  withDocumentLock_(() => fillFormulasLocked_());
+  SpreadsheetApp.getUi().alert(withDocumentLock_(() => fillFormulasLocked_()));
 }
 
 function fillFormulasLocked_() {
   const ss = getSS_();
   const sheets = ss.getSheets().filter(s => s.getName().startsWith(SHEET_INPUT_PREFIX));
-  if (sheets.length === 0) {
-    SpreadsheetApp.getUi().alert('対象シートが見つかりません。');
-    return;
-  }
+  if (sheets.length === 0) return '対象シートが見つかりません。';
   let count = 0;
   sheets.forEach(sh => {
     const values = sh.getDataRange().getValues();
@@ -719,7 +716,7 @@ function fillFormulasLocked_() {
     fillNameAndClass_(sh, firstDataSheetRow, lastRow);
     count++;
   });
-  SpreadsheetApp.getUi().alert(count + ' シートのB・C列を補完しました。');
+  return count + ' シートのB・C列を補完しました。';
 }
 
 /************ ⑤ 入力シートのソート ************/
@@ -774,16 +771,13 @@ function sortSheetData_(sh, firstDataSheetRow) {
  */
 function sortInputSheets() {
   requireAdmin_();
-  withDocumentLock_(() => sortInputSheetsLocked_());
+  SpreadsheetApp.getUi().alert(withDocumentLock_(() => sortInputSheetsLocked_()));
 }
 
 function sortInputSheetsLocked_() {
   const ss = getSS_();
   const sheets = ss.getSheets().filter(s => s.getName().startsWith(SHEET_INPUT_PREFIX));
-  if (sheets.length === 0) {
-    SpreadsheetApp.getUi().alert('対象シートが見つかりません。');
-    return;
-  }
+  if (sheets.length === 0) return '対象シートが見つかりません。';
   let count = 0;
   sheets.forEach(sh => {
     const values = sh.getDataRange().getValues();
@@ -794,7 +788,7 @@ function sortInputSheetsLocked_() {
     sortSheetData_(sh, firstDataSheetRow);
     count++;
   });
-  SpreadsheetApp.getUi().alert(count + ' シートをクラス順にソートしました。');
+  return count + ' シートをクラス順にソートしました。';
 }
 
 /** アクティブシート1枚だけをクラス順にソートする */
@@ -850,15 +844,25 @@ function protectMasterSheet() {
     try { ownerEmail = String(ss.getOwner().getEmail() || '').toLowerCase(); } catch (e) {}
     const allowed = new Set([me, ownerEmail, ...keep].filter(Boolean));
 
-    // 既存のシート保護をすべて解除してから再設定
-    sh.getProtections(SpreadsheetApp.ProtectionType.SHEET).forEach(p => p.remove());
+    // 古い保護は退避しておき、新しい保護の設定がすべて成功してから削除する
+    // （途中で失敗しても、保護が何もない状態にならないようにする）
+    const oldProtections = sh.getProtections(SpreadsheetApp.ProtectionType.SHEET);
     const protection = sh.protect().setDescription('園児マスター保護（管理者・AutoCrat実行アカウントのみ編集可）');
-
-    // 残すアカウントを明示的に編集者に入れてから、それ以外を外す
-    protection.addEditors(keep);
-    if (protection.canDomainEdit()) protection.setDomainEdit(false);
-    const others = protection.getEditors().filter(e => !allowed.has(String(e.getEmail() || '').toLowerCase()));
-    if (others.length > 0) protection.removeEditors(others);
+    try {
+      // 残すアカウントを明示的に編集者に入れてから、それ以外を外す
+      protection.addEditors(keep);
+      if (protection.canDomainEdit()) protection.setDomainEdit(false);
+      // メールアドレスが取れない編集者（空文字）は誤って外さないよう対象にしない
+      const others = protection.getEditors().filter(e => {
+        const em = String(e.getEmail() || '').trim().toLowerCase();
+        return em !== '' && !allowed.has(em);
+      });
+      if (others.length > 0) protection.removeEditors(others);
+    } catch (e) {
+      try { protection.remove(); } catch (_) {}
+      throw new Error('保護の設定に失敗したため、元の保護を残したまま中止しました: ' + e.message);
+    }
+    oldProtections.forEach(p => p.remove());
   });
 
   ui.alert('園児マスターシートを保護しました。\n編集可能: 実行者・オーナー・' + keep.join(', '));

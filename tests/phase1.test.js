@@ -69,4 +69,25 @@ e.rebuildLogFromInput();
 const L=e.sheets['ログ_縦持ち'];
 const rows=L.getRange(1,1,L.getLastRow(),4).getValues().filter(r=>r[0]!=='');
 assert.deepStrictEqual(rows,[['child_id','ym','height','weight'],['1','2026-04',90,13],['2','2026-04','',12.5],['2','2026-05',95,'']]);
+
+// protectMasterSheet: 新しい保護の設定に失敗したら古い保護を残す／空メールの編集者は外さない
+function protectEnv(failAdd){
+  const log=[]; const old={remove:()=>log.push('old.remove')};
+  let removed=[];
+  const prot={setDescription(){return prot;},addEditors(){if(failAdd)throw new Error('boom');log.push('add');},canDomainEdit:()=>false,
+    getEditors:()=>[{getEmail:()=>''},{getEmail:()=>'owner@example.com'},{getEmail:()=>'bot@example.com'},{getEmail:()=>'staff@example.com'}],
+    removeEditors(es){removed=es.map(e=>e.getEmail());log.push('removeEditors');},remove:()=>log.push('new.remove')};
+  const sh={getProtections:()=>[old],protect:()=>{log.push('protect');return prot;}};
+  const alerts=[];
+  const ctx={Session:{getActiveUser:()=>({getEmail:()=>'owner@example.com'})},
+    PropertiesService:{getScriptProperties:()=>({getProperty:k=>k==='PROTECT_KEEP_EDITORS'?'bot@example.com':null})},
+    SpreadsheetApp:{ProtectionType:{SHEET:'s'},getUi:()=>({alert:a=>alerts.push(a)}),getActiveSpreadsheet:()=>({getSheetByName:()=>sh,getOwner:()=>({getEmail:()=>'owner@example.com'})})},
+    LockService:{getDocumentLock:()=>({tryLock:()=>true,releaseLock(){}})},Utilities:{},console,HtmlService:{},ScriptApp:{}};
+  const api=new Function(...Object.keys(ctx),src+'\nreturn {protectMasterSheet};')(...Object.values(ctx));
+  return {api,log,get removed(){return removed;},alerts};
+}
+let pe=protectEnv(false); pe.api.protectMasterSheet();
+assert.deepStrictEqual(pe.log,['protect','add','removeEditors','old.remove']); assert.deepStrictEqual(pe.removed,['staff@example.com']);
+pe=protectEnv(true); assert.throws(()=>pe.api.protectMasterSheet(),/元の保護を残したまま/);
+assert(!pe.log.includes('old.remove')); assert(pe.log.includes('new.remove'));
 console.log('all tests passed');

@@ -99,6 +99,7 @@ function addNewFiscalYearColumns() {
       const headerRange = sh.getRange(headerSheetRow, lastCol + 1, 1, newHeaders.length);
       // 直前の見出しセルの書式を引き継ぐ
       sh.getRange(headerSheetRow, lastCol).copyTo(headerRange, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+      headerRange.setNumberFormat('@');
       headerRange.setValues([newHeaders]);
       updated++;
     });
