@@ -7,6 +7,22 @@ const SHEET_LOG = 'ログ_縦持ち';
 const WEBAPP_URL_PROP = 'WEBAPP_URL';
 const LOG_UPDATED_AT_PROP = 'LOG_UPDATED_AT';
 
+// 管理者メールアドレス（カンマ区切り）。未設定ならスプレッドシートのオーナーのみ管理者
+const ADMIN_EMAILS_PROP = 'ADMIN_EMAILS';
+// 園児マスター保護で編集権限を残すアカウント（AutoCrat 実行アカウントなど、カンマ区切り）
+const PROTECT_KEEP_EDITORS_PROP = 'PROTECT_KEEP_EDITORS';
+
+// 園児マスターの在園状態列（実シートは全角スラッシュ）。値が「卒園」の行だけを卒園扱いにする（空欄は卒園扱いしない）
+const COL_STATUS = '在園／卒園';
+const STATUS_GRADUATED = '卒園';
+
+// スクリプトから書き換えてはいけない列（QRコード画像列・AutoCrat 管理列）
+const PROTECTED_HEADER_EXACT = ['QRコード'];
+const PROTECTED_HEADER_PATTERNS = [/Merged Doc/i, /Link to merged Doc/i, /Document Merge Status/i, /autoCrat/i];
+
+// 配布済み URL の形式（/exec の本番デプロイ URL のみ許可。/dev は不可）
+const WEBAPP_URL_PATTERN = /^https:\/\/script\.google\.com\/(?:a\/macros\/[^\/\s]+\/|macros\/)s\/[A-Za-z0-9_-]+\/exec$/;
+
 // 同一実行内キャッシュ用の変数
 let _belongsCache = null;
 
@@ -65,106 +81,251 @@ function doGet(e) {
 }
 
 /************ データ切り替え・更新用関数 ************/
+// 保護者向けに公開する関数は doGet と getDataForFy の2つだけ。
+// それ以外の公開関数（末尾 _ なし）は google.script.run から呼べてしまうため、
+// 冒頭で必ず requireAdmin_() を通すこと。
 function getDataForFy(token, fy) {
+  if (typeof token !== 'string' || !token) return null;
   if (fy === 'all') return getChildData_(token, 'all');
   return getChildData_(token, fy ? Number(fy) : null);
 }
 
+/************ 管理者チェック ************/
+/**
+ * 実行ユーザーが管理者でなければ例外を投げる。
+ * - メールアドレスが取得できない（空文字）場合は素通りさせず拒否する。
+ *   Webアプリ（自分として実行・全員アクセス）経由で保護者が google.script.run から呼んだ場合は空文字になる。
+ * - 管理者はスクリプトプロパティ ADMIN_EMAILS（カンマ区切り）。未設定ならスプレッドシートのオーナーのみ。
+ */
+function requireAdmin_() {
+  const email = getActiveUserEmail_();
+  if (!email) {
+    throw new Error('管理者確認ができませんでした（ログイン中のメールアドレスを取得できません）。この操作は実行できません。');
+  }
+  const admins = getAdminEmails_();
+  if (admins.length === 0) {
+    throw new Error('管理者が設定されていません。スクリプトプロパティ ' + ADMIN_EMAILS_PROP + ' を設定してください。');
+  }
+  if (admins.indexOf(email) === -1) {
+    throw new Error('この操作は管理者のみ実行できます（' + email + '）。');
+  }
+  return email;
+}
+
+function getActiveUserEmail_() {
+  try {
+    return String(Session.getActiveUser().getEmail() || '').trim().toLowerCase();
+  } catch (e) {
+    return '';
+  }
+}
+
+function getAdminEmails_() {
+  const prop = PropertiesService.getScriptProperties().getProperty(ADMIN_EMAILS_PROP);
+  const list = parseEmailList_(prop);
+  if (list.length > 0) return list;
+  try {
+    const owner = getSS_().getOwner();
+    const ownerEmail = owner ? String(owner.getEmail() || '').trim().toLowerCase() : '';
+    return ownerEmail ? [ownerEmail] : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function parseEmailList_(s) {
+  return String(s || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+}
+
+/**
+ * 管理メニュー用：自分が管理者として認識されているかを表示する（設定確認・コピー環境での動作確認用）。
+ * 他人のメールアドレスや管理者一覧は表示しない。
+ */
+function checkAdminStatus() {
+  const ui = SpreadsheetApp.getUi(); // Webアプリ経由ではここで例外になり、何も返さない
+  const email = getActiveUserEmail_();
+  let ok = false;
+  let reason = '';
+  try {
+    requireAdmin_();
+    ok = true;
+  } catch (e) {
+    reason = e.message;
+  }
+  ui.alert('管理者チェック',
+    'ログイン中のメールアドレス: ' + (email || '（取得できません）') + '\n' +
+    '判定: ' + (ok ? '管理者として実行できます' : '実行できません') +
+    (reason ? '\n理由: ' + reason : ''),
+    ui.ButtonSet.OK);
+}
+
+/************ 排他制御 ************/
+/** ドキュメントロックを取って fn を実行する（同時実行による上書き・二重処理を防ぐ） */
+function withDocumentLock_(fn) {
+  const lock = LockService.getDocumentLock();
+  if (!lock.tryLock(30000)) {
+    throw new Error('他の処理が実行中です。しばらく待ってからもう一度実行してください。');
+  }
+  try {
+    return fn();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 /************ ① トークン発行＆URL作成 ************/
+/**
+ * token / parent_url / QRコードURL が空欄のセルだけを埋める。既存の値は一切上書きしない。
+ * - WEBAPP_URL（スクリプトプロパティ）が未設定・形式不正なら何もせず中止する。
+ * - 「在園／卒園」が「卒園」の行には新規発行しない（空欄は在園扱い）。
+ * - token が空なのに parent_url だけある行は不整合として触らず、件数を報告する。
+ */
 function ensureTokensAndUrls() {
-  const ss = getSS_();
-  const sh = ss.getSheetByName(SHEET_MASTER);
-  if (!sh) throw new Error('園児マスターが見つかりません');
+  requireAdmin_();
+  const ui = SpreadsheetApp.getUi();
 
-  let webappUrl = PropertiesService.getScriptProperties().getProperty(WEBAPP_URL_PROP);
+  const webappUrl = String(PropertiesService.getScriptProperties().getProperty(WEBAPP_URL_PROP) || '').trim();
   if (!webappUrl) {
-    const u = ScriptApp.getService().getUrl();
-    if (u) {
-      webappUrl = u;
-      PropertiesService.getScriptProperties().setProperty(WEBAPP_URL_PROP, webappUrl);
+    ui.alert('スクリプトプロパティ ' + WEBAPP_URL_PROP + ' が未設定のため中止しました。\n配布済みURLと同じ /exec のURLを設定してから実行してください。');
+    return;
+  }
+  if (!WEBAPP_URL_PATTERN.test(webappUrl)) {
+    ui.alert(WEBAPP_URL_PROP + ' の形式が正しくないため中止しました。\n設定値: ' + webappUrl + '\n（https://script.google.com/macros/s/…/exec の形式が必要です）');
+    return;
+  }
+
+  const result = withDocumentLock_(() => {
+    const sh = getSS_().getSheetByName(SHEET_MASTER);
+    if (!sh) throw new Error('園児マスターが見つかりません');
+
+    const lastRow = sh.getLastRow();
+    const lastCol = sh.getLastColumn();
+    if (lastRow < 2) return { updated: 0, inconsistent: [] };
+
+    const data = sh.getRange(1, 1, lastRow, lastCol).getValues();
+    const header = data[0].map(h => String(h).trim());
+    const idxChild = mustIndex_(header, 'child_id');
+    const idxToken = mustIndex_(header, 'token');
+    const idxUrl   = mustIndex_(header, 'parent_url');
+    const idxQr    = header.indexOf('QRコードURL');
+    const idxStatus = header.indexOf(COL_STATUS);
+
+    // 書き込み先が保護対象列（QRコード画像列・AutoCrat列）でないことを確認
+    [idxToken, idxUrl, idxQr].forEach(i => {
+      if (i !== -1 && isProtectedHeader_(header[i])) {
+        throw new Error('書き込み先「' + header[i] + '」は保護対象の列のため中止しました。');
+      }
+    });
+
+    const existingTokens = new Set();
+    for (let r = 1; r < data.length; r++) {
+      const t = String(data[r][idxToken] || '').trim();
+      if (t) existingTokens.add(t);
     }
+
+    let updated = 0;
+    const inconsistent = [];
+    for (let r = 1; r < data.length; r++) {
+      const rowNum = r + 1;
+      const cid = String(data[r][idxChild] || '').trim();
+      if (!cid) continue;
+
+      let token = String(data[r][idxToken] || '').trim();
+      let url   = String(data[r][idxUrl] || '').trim();
+      const qr  = (idxQr === -1) ? '' : String(data[r][idxQr] || '').trim();
+      const graduated = idxStatus !== -1 && isGraduated_(data[r][idxStatus]);
+
+      if (!token && url) { inconsistent.push(rowNum); continue; }
+      if (!token && graduated) continue;
+
+      let changed = false;
+      if (!token) {
+        token = generateToken_(40, existingTokens);
+        existingTokens.add(token);
+        sh.getRange(rowNum, idxToken + 1).setValue(token);
+        changed = true;
+      }
+      if (!url) {
+        url = `${webappUrl}?t=${encodeURIComponent(token)}`;
+        sh.getRange(rowNum, idxUrl + 1).setValue(url);
+        changed = true;
+      }
+      if (idxQr !== -1 && !qr) {
+        sh.getRange(rowNum, idxQr + 1).setValue(`https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(url)}`);
+        changed = true;
+      }
+      if (changed) updated++;
+    }
+    return { updated, inconsistent };
+  });
+
+  let msg = result.updated === 0 ? '更新不要でした。' : result.updated + ' 名分の空欄を埋めました。';
+  if (result.inconsistent.length) {
+    msg += '\n\ntoken が空なのに parent_url が入っている行があります（変更していません）: ' + result.inconsistent.join(', ') + ' 行目';
   }
-
-  const lastRow = sh.getLastRow();
-  const lastCol = sh.getLastColumn();
-  if (lastRow < 2) return;
-
-  const data = sh.getRange(1, 1, lastRow, lastCol).getValues();
-  const header = data[0];
-  const idxChild = mustIndex_(header, 'child_id');
-  const idxToken = mustIndex_(header, 'token');
-  const idxUrl   = mustIndex_(header, 'parent_url');
-  const idxQr    = header.indexOf('QRコードURL');
-  const idxStatus = header.indexOf('在園・卒園');
-
-  let successCount = 0;
-  for (let r = 1; r < data.length; r++) {
-    const rowNum = r + 1;
-    const cid = String(data[r][idxChild] || '').trim();
-    if (!cid || (idxStatus !== -1 && data[r][idxStatus] === '卒園')) continue;
-
-    const hasToken = !!String(data[r][idxToken] || '').trim();
-    const hasUrl   = !!String(data[r][idxUrl] || '').trim();
-    const hasQr    = (idxQr === -1) || !!String(data[r][idxQr] || '').trim();
-
-    if (hasToken && hasUrl && hasQr) continue;
-
-    let rowToken = data[r][idxToken] || generateToken(40);
-    let rowUrl = `${webappUrl}?t=${encodeURIComponent(rowToken)}`;
-    let rowQr = (idxQr !== -1) ? `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(rowUrl)}` : null;
-
-    try {
-      if (!hasToken) sh.getRange(rowNum, idxToken + 1).setValue(rowToken);
-      sh.getRange(rowNum, idxUrl + 1).setValue(rowUrl);
-      if (idxQr !== -1 && !hasQr) sh.getRange(rowNum, idxQr + 1).setValue(rowQr);
-      successCount++;
-    } catch(e) { console.log(e); }
-  }
-  SpreadsheetApp.getUi().alert(successCount === 0 ? '更新不要でした。' : successCount + ' 名更新しました。');
+  ui.alert(msg);
 }
 
 /************ ② 入力 → 縦持ちログ更新 ************/
+/**
+ * 入力シートから縦持ちログを作り直す。
+ * - 卒園児も除外しない（卒園後も保護者が閲覧できるようにするため）。マスターに存在しない child_id だけ除外する。
+ * - シート全体の clearContents() はしない。新データで上書きし、余った行だけ消す
+ *   （途中で失敗してもログが空にならない／再生成中に保護者が開いても空のログを読まない）。
+ */
 function rebuildLogFromInput() {
-  const ss = getSS_();
-  const inputSheets = ss.getSheets().filter(s => s.getName().startsWith(SHEET_INPUT_PREFIX));
-  const activeMasterIds = readActiveMasterIdSet_(); 
-  const out = [];
+  requireAdmin_();
 
-  inputSheets.forEach(sh => {
-    const values = sh.getDataRange().getValues();
-    if (values.length < 2) return;
-    const headerRowIndex = findHeaderRowIndex_(values);
-    if (headerRowIndex < 0) return;
-    const header = values[headerRowIndex];
-    const idxChild = header.indexOf('child_id');
-    const months = parseMonthColumns_(header);
+  withDocumentLock_(() => {
+    const ss = getSS_();
+    const inputSheets = ss.getSheets().filter(s => s.getName().startsWith(SHEET_INPUT_PREFIX));
+    const masterIds = readMasterIdSet_();
+    const out = [];
 
-    for (let r = headerRowIndex + 1; r < values.length; r++) {
-      const cid = normalizeId_(values[r][idxChild]);
-      if (!cid || !activeMasterIds.has(cid)) continue;
-      months.forEach(m => {
-        const h = toNumberOrBlank_(values[r][m.hCol]);
-        const w = toNumberOrBlank_(values[r][m.wCol]);
-        if ((h !== '' || w !== '') && !(h === 0 && w === 0)) {
-          out.push([cid, String(m.ym), h, w]);
-        }
-      });
+    inputSheets.forEach(sh => {
+      const values = sh.getDataRange().getValues();
+      if (values.length < 2) return;
+      const headerRowIndex = findHeaderRowIndex_(values);
+      if (headerRowIndex < 0) return;
+      const header = values[headerRowIndex];
+      const idxChild = header.indexOf('child_id');
+      const months = parseMonthColumns_(header);
+
+      for (let r = headerRowIndex + 1; r < values.length; r++) {
+        const cid = normalizeId_(values[r][idxChild]);
+        if (!cid || !masterIds.has(cid)) continue;
+        months.forEach(m => {
+          const h = toNumberOrBlank_(values[r][m.hCol]);
+          const w = toNumberOrBlank_(values[r][m.wCol]);
+          if ((h !== '' || w !== '') && !(h === 0 && w === 0)) {
+            out.push([cid, String(m.ym), h, w]);
+          }
+        });
+      }
+    });
+
+    out.sort((a, b) => {
+      if (a[0] !== b[0]) return a[0].localeCompare(b[0], undefined, {numeric: true});
+      return a[1].localeCompare(b[1]);
+    });
+
+    let logSh = ss.getSheetByName(SHEET_LOG);
+    if (!logSh) logSh = ss.insertSheet(SHEET_LOG);
+    const finalOut = [['child_id','ym','height','weight'], ...out];
+    const numCols = finalOut[0].length;
+    const oldLastRow = logSh.getLastRow();
+
+    // ym 列が日付に化けないよう、書き込む前にテキスト書式を設定する
+    if (finalOut.length > 1) logSh.getRange(2, 2, finalOut.length - 1, 1).setNumberFormat('@');
+    logSh.getRange(1, 1, finalOut.length, numCols).setValues(finalOut);
+    // 前回より行が減った分だけ消す
+    if (oldLastRow > finalOut.length) {
+      logSh.getRange(finalOut.length + 1, 1, oldLastRow - finalOut.length, numCols).clearContent();
     }
+    SpreadsheetApp.flush();
+
+    PropertiesService.getScriptProperties().setProperty(LOG_UPDATED_AT_PROP, new Date().toISOString());
   });
-
-  out.sort((a, b) => {
-    if (a[0] !== b[0]) return a[0].localeCompare(b[0], undefined, {numeric: true});
-    return a[1].localeCompare(b[1]);
-  });
-
-  let logSh = ss.getSheetByName(SHEET_LOG);
-  if (!logSh) logSh = ss.insertSheet(SHEET_LOG);
-  logSh.clearContents();
-  const finalOut = [['child_id','ym','height','weight'], ...out];
-  logSh.getRange(1, 1, finalOut.length, finalOut[0].length).setValues(finalOut);
-  if (finalOut.length > 1) logSh.getRange(2, 2, finalOut.length - 1, 1).setNumberFormat('@');
-
-  PropertiesService.getScriptProperties().setProperty(LOG_UPDATED_AT_PROP, new Date().toISOString());
   SpreadsheetApp.getUi().alert('縦持ちログを更新しました。');
 }
 
@@ -432,9 +593,30 @@ function ymToYYYYMM_(v) {
   return m ? `${m[1]}-${m[2].padStart(2,'0')}` : s;
 }
 function mustIndex_(h, n){ const i = h.indexOf(n); if (i < 0) throw new Error(`「${n}」列なし`); return i; }
-function generateToken(l){ const c='abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'; return [...Array(l)].map(()=>c[Math.floor(Math.random()*c.length)]).join(''); }
-function toNumberOrNull_(v){ const n = Number(v); return Number.isFinite(n) ? n : null; }
-function toNumberOrBlank_(v){ const n = Number(v); return Number.isFinite(n) ? n : ''; }
+/**
+ * 新しい token を作る（非公開）。Math.random() ではなく Utilities.getUuid()（暗号論的乱数）を使う。
+ * existing（Set）に同じ値があれば作り直す。
+ */
+function generateToken_(len, existing) {
+  for (let i = 0; i < 10; i++) {
+    let s = '';
+    while (s.length < len) s += Utilities.getUuid().replace(/-/g, '');
+    s = s.slice(0, len);
+    if (!existing || !existing.has(s)) return s;
+  }
+  throw new Error('token の生成に失敗しました。');
+}
+/** 空欄・空白だけの文字列・null は「値なし」として扱う（Number('') が 0 になるのを防ぐ） */
+function isBlankValue_(v) {
+  return v === null || v === undefined || typeof v === 'boolean' || (typeof v === 'string' && v.trim() === '');
+}
+function toNumberOrNull_(v){ if (isBlankValue_(v)) return null; const n = Number(v); return Number.isFinite(n) ? n : null; }
+function toNumberOrBlank_(v){ if (isBlankValue_(v)) return ''; const n = Number(v); return Number.isFinite(n) ? n : ''; }
+function isGraduated_(v) { return String(v == null ? '' : v).trim() === STATUS_GRADUATED; }
+function isProtectedHeader_(h) {
+  const s = String(h || '').trim();
+  return PROTECTED_HEADER_EXACT.indexOf(s) !== -1 || PROTECTED_HEADER_PATTERNS.some(re => re.test(s));
+}
 function htmlMessage_(m){ return HtmlService.createHtmlOutput(`<meta name="viewport" content="width=device-width, initial-scale=1"><div style="padding:16px">${m}</div>`); }
 function findHeaderRowIndex_(v) {
   for (let i = 0; i < Math.min(v.length, 20); i++) if (v[i].includes('child_id')) return i;
@@ -450,15 +632,19 @@ function parseMonthColumns_(h) {
   });
   return [...map.values()].filter(x=>x.hCol>=0 && x.wCol>=0);
 }
-function readActiveMasterIdSet_() {
+/**
+ * 園児マスターにいる全 child_id の Set（卒園児も含む）。
+ * 卒園後も保護者が閲覧できるよう、ログ再生成では在園状態で除外しない。
+ */
+function readMasterIdSet_() {
   const sh = getSS_().getSheetByName(SHEET_MASTER);
   if(!sh) return new Set();
   const v = sh.getDataRange().getValues();
-  const ci = v[0].indexOf('child_id'), si = v[0].indexOf('在園・卒園');
+  const ci = v[0].indexOf('child_id');
   const set = new Set();
   for (let i=1; i<v.length; i++) {
     const cid = normalizeId_(v[i][ci]);
-    if (cid !== '0' && (si === -1 || v[i][si] !== '卒園')) set.add(cid);
+    if (cid !== '0') set.add(cid);
   }
   return set;
 }
@@ -509,12 +695,14 @@ function getActualLastRow_(sh, firstDataSheetRow) {
  * 行を追加した後に B・C列が空になった場合に使用する。
  */
 function fillFormulas() {
+  requireAdmin_();
+  SpreadsheetApp.getUi().alert(withDocumentLock_(() => fillFormulasLocked_()));
+}
+
+function fillFormulasLocked_() {
   const ss = getSS_();
   const sheets = ss.getSheets().filter(s => s.getName().startsWith(SHEET_INPUT_PREFIX));
-  if (sheets.length === 0) {
-    SpreadsheetApp.getUi().alert('対象シートが見つかりません。');
-    return;
-  }
+  if (sheets.length === 0) return '対象シートが見つかりません。';
   let count = 0;
   sheets.forEach(sh => {
     const values = sh.getDataRange().getValues();
@@ -528,7 +716,7 @@ function fillFormulas() {
     fillNameAndClass_(sh, firstDataSheetRow, lastRow);
     count++;
   });
-  SpreadsheetApp.getUi().alert(count + ' シートのB・C列を補完しました。');
+  return count + ' シートのB・C列を補完しました。';
 }
 
 /************ ⑤ 入力シートのソート ************/
@@ -582,12 +770,14 @@ function sortSheetData_(sh, firstDataSheetRow) {
  * Range.sort() では全角・半角混在のクラス名を正しく扱えないため手動ソートを採用。
  */
 function sortInputSheets() {
+  requireAdmin_();
+  SpreadsheetApp.getUi().alert(withDocumentLock_(() => sortInputSheetsLocked_()));
+}
+
+function sortInputSheetsLocked_() {
   const ss = getSS_();
   const sheets = ss.getSheets().filter(s => s.getName().startsWith(SHEET_INPUT_PREFIX));
-  if (sheets.length === 0) {
-    SpreadsheetApp.getUi().alert('対象シートが見つかりません。');
-    return;
-  }
+  if (sheets.length === 0) return '対象シートが見つかりません。';
   let count = 0;
   sheets.forEach(sh => {
     const values = sh.getDataRange().getValues();
@@ -598,11 +788,12 @@ function sortInputSheets() {
     sortSheetData_(sh, firstDataSheetRow);
     count++;
   });
-  SpreadsheetApp.getUi().alert(count + ' シートをクラス順にソートしました。');
+  return count + ' シートをクラス順にソートしました。';
 }
 
 /** アクティブシート1枚だけをクラス順にソートする */
 function sortActiveSheet() {
+  requireAdmin_();
   const sh = getSS_().getActiveSheet();
   if (!sh.getName().startsWith(SHEET_INPUT_PREFIX)) {
     SpreadsheetApp.getUi().alert('入力_月次_ で始まるシートを選択してください。');
@@ -619,31 +810,60 @@ function sortActiveSheet() {
     SpreadsheetApp.getUi().alert('データ行がありません。');
     return;
   }
-  sortSheetData_(sh, firstDataSheetRow);
+  withDocumentLock_(() => sortSheetData_(sh, firstDataSheetRow));
   SpreadsheetApp.getUi().alert('「' + sh.getName() + '」をクラス順にソートしました。');
 }
 
 /************ ⑥ 園児マスターシートの保護（任意） ************/
 /**
- * 園児マスターシート全体を自分以外編集不可に設定する。
+ * 園児マスターシートを保護し、編集できるのを「実行者・オーナー・PROTECT_KEEP_EDITORS」に限定する。
+ * AutoCrat 実行アカウントの編集権限を外さないよう、スクリプトプロパティ PROTECT_KEEP_EDITORS
+ * （カンマ区切り）に AutoCrat を実行するアカウントを必ず設定する。未設定なら何もせず中止する。
+ * 指定アカウントは編集者として追加・維持し、削除しない。
  */
 function protectMasterSheet() {
+  requireAdmin_();
+  const ui = SpreadsheetApp.getUi();
   const ss = getSS_();
   const sh = ss.getSheetByName(SHEET_MASTER);
   if (!sh) {
-    SpreadsheetApp.getUi().alert('園児マスターシートが見つかりません。');
+    ui.alert('園児マスターシートが見つかりません。');
     return;
   }
 
-  // 既存の保護をすべて解除してから再設定
-  sh.getProtections(SpreadsheetApp.ProtectionType.SHEET).forEach(p => p.remove());
+  const keep = parseEmailList_(PropertiesService.getScriptProperties().getProperty(PROTECT_KEEP_EDITORS_PROP));
+  if (keep.length === 0) {
+    ui.alert('スクリプトプロパティ ' + PROTECT_KEEP_EDITORS_PROP + ' が未設定のため中止しました。\n' +
+      'AutoCrat を実行するアカウントのメールアドレス（カンマ区切り）を設定してから実行してください。');
+    return;
+  }
 
-  const protection = sh.protect().setDescription('園児マスター保護（管理者のみ編集可）');
-  const me = Session.getEffectiveUser();
+  withDocumentLock_(() => {
+    const me = getActiveUserEmail_();
+    let ownerEmail = '';
+    try { ownerEmail = String(ss.getOwner().getEmail() || '').toLowerCase(); } catch (e) {}
+    const allowed = new Set([me, ownerEmail, ...keep].filter(Boolean));
 
-  // 自分以外の編集者を削除（オーナーは常に編集可能）
-  const others = protection.getEditors().filter(e => e.getEmail() !== me.getEmail());
-  if (others.length > 0) protection.removeEditors(others);
+    // 古い保護は退避しておき、新しい保護の設定がすべて成功してから削除する
+    // （途中で失敗しても、保護が何もない状態にならないようにする）
+    const oldProtections = sh.getProtections(SpreadsheetApp.ProtectionType.SHEET);
+    const protection = sh.protect().setDescription('園児マスター保護（管理者・AutoCrat実行アカウントのみ編集可）');
+    try {
+      // 残すアカウントを明示的に編集者に入れてから、それ以外を外す
+      protection.addEditors(keep);
+      if (protection.canDomainEdit()) protection.setDomainEdit(false);
+      // メールアドレスが取れない編集者（空文字）は誤って外さないよう対象にしない
+      const others = protection.getEditors().filter(e => {
+        const em = String(e.getEmail() || '').trim().toLowerCase();
+        return em !== '' && !allowed.has(em);
+      });
+      if (others.length > 0) protection.removeEditors(others);
+    } catch (e) {
+      try { protection.remove(); } catch (_) {}
+      throw new Error('保護の設定に失敗したため、元の保護を残したまま中止しました: ' + e.message);
+    }
+    oldProtections.forEach(p => p.remove());
+  });
 
-  SpreadsheetApp.getUi().alert('園児マスターシートを保護しました（自分のみ編集可）。');
+  ui.alert('園児マスターシートを保護しました。\n編集可能: 実行者・オーナー・' + keep.join(', '));
 }

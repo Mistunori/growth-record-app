@@ -1,9 +1,12 @@
 /**
  * __add_column__.gs
  * 年度更新管理 + メニュー一本化
+ * （旧 add_column ファイルの onOpen / addNewFiscalYearColumns と重複していたため、こちらに一本化しました。
+ *   Apps Script エディタ上の「add_column」ファイルは削除してください。同名関数が2つあると読み込み順で後勝ちになります。）
  */
 
 /************ onOpen: カスタムメニュー（全メニューをここで一元管理） ************/
+// onOpen は単純トリガーのため名前を変えられない。メニューを作るだけで、Webアプリから呼ばれても getUi() で失敗し何もしない。
 function onOpen() {
   const ui = SpreadsheetApp.getUi();
 
@@ -25,59 +28,85 @@ function onOpen() {
     .addItem('トークン・URL発行', 'ensureTokensAndUrls')
     .addItem('縦持ちログ更新', 'rebuildLogFromInput')
     .addItem('園児マスターを保護', 'protectMasterSheet')
+    .addSeparator()
+    .addItem('管理者チェック（自分の権限を確認）', 'checkAdminStatus')
     .addToUi();
 }
 
 /************ 年度更新管理 ************/
+/**
+ * 全ての「入力_月次_」シートに、指定した年度（4月〜翌3月）の身長・体重列を追加する。
+ * - 年度は実行日から推測せず、画面で西暦4桁を入力させる（4月以降に実行して1年先の列を作る事故を防ぐ）。
+ * - ヘッダー行は child_id のある行を自動検出する（2行目固定にしない）。
+ * - すでにある年月の列は追加しない（何度実行しても同じ結果）。
+ * - 列を挿入してから書き込むので、シートの最大列を超えてもエラーにならない。
+ */
 function addNewFiscalYearColumns() {
+  requireAdmin_();
+  const ui = SpreadsheetApp.getUi();
   const ss = getSS_();
   const sheets = ss.getSheets().filter(s => s.getName().startsWith(SHEET_INPUT_PREFIX));
   if (sheets.length === 0) {
-    SpreadsheetApp.getUi().alert('対象シートが見つかりません。');
+    ui.alert('対象シートが見つかりません。');
     return;
   }
 
-  // 翌年度を計算（現在の年度 = 4月以降なら当年、1〜3月なら前年）
   const now = new Date();
-  const currentFy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
-  const nextFy = currentFy + 1;
+  const suggestedFy = (now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1) + 1;
+  const prompt = ui.prompt('年度指定',
+    '追加したい年度を西暦4桁で入力してください（4月〜翌年3月の列を追加します）。\n例: ' + suggestedFy,
+    ui.ButtonSet.OK_CANCEL);
+  if (prompt.getSelectedButton() !== ui.Button.OK) return;
+  const text = prompt.getResponseText().trim();
+  const fy = /^\d{4}$/.test(text) ? Number(text) : NaN;
+  if (!Number.isFinite(fy) || fy < 2000 || fy > 2100) {
+    ui.alert('有効な西暦4桁を入力してください。');
+    return;
+  }
 
-  // 追加する月リスト（翌年度 4月〜翌々年 3月）
+  const confirm = ui.alert('年度更新の実行',
+    '全ての「' + SHEET_INPUT_PREFIX + '_」シートに ' + fy + '年度（' + fy + '-04〜' + (fy + 1) + '-03）の身長・体重列を追加します。よろしいですか？',
+    ui.ButtonSet.YES_NO);
+  if (confirm !== ui.Button.YES) return;
+
   const months = [];
-  for (let m = 4; m <= 12; m++) months.push(`${nextFy}-${String(m).padStart(2, '0')}`);
-  for (let m = 1; m <= 3; m++) months.push(`${nextFy + 1}-${String(m).padStart(2, '0')}`);
+  for (let m = 4; m <= 12; m++) months.push(`${fy}-${String(m).padStart(2, '0')}`);
+  for (let m = 1; m <= 3; m++) months.push(`${fy + 1}-${String(m).padStart(2, '0')}`);
 
-  let updatedSheets = 0;
-  sheets.forEach(sh => {
-    const values = sh.getDataRange().getValues();
-    const headerRowIndex = findHeaderRowIndex_(values);
-    if (headerRowIndex < 0) return;
+  const result = withDocumentLock_(() => {
+    let updated = 0, skipped = 0;
+    sheets.forEach(sh => {
+      const values = sh.getDataRange().getValues();
+      const headerRowIndex = findHeaderRowIndex_(values);
+      if (headerRowIndex < 0) return;
 
-    const header = values[headerRowIndex];
-    const existingYms = new Set();
-    header.forEach(c => {
-      const match = String(c).match(/^(\d{4}-\d{2})_(h|w)$/);
-      if (match) existingYms.add(match[1]);
+      const header = values[headerRowIndex];
+      const existingYms = new Set();
+      header.forEach(c => {
+        const match = String(c).match(/^(\d{4}-\d{2})_(h|w)$/);
+        if (match) existingYms.add(match[1]);
+      });
+
+      const toAdd = months.filter(ym => !existingYms.has(ym));
+      if (toAdd.length === 0) { skipped++; return; }
+
+      const newHeaders = [];
+      toAdd.forEach(ym => newHeaders.push(`${ym}_h`, `${ym}_w`));
+
+      const headerSheetRow = headerRowIndex + 1; // 1始まり
+      const lastCol = sh.getLastColumn();
+      sh.insertColumnsAfter(lastCol, newHeaders.length);
+      const headerRange = sh.getRange(headerSheetRow, lastCol + 1, 1, newHeaders.length);
+      // 直前の見出しセルの書式を引き継ぐ
+      sh.getRange(headerSheetRow, lastCol).copyTo(headerRange, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+      headerRange.setNumberFormat('@');
+      headerRange.setValues([newHeaders]);
+      updated++;
     });
-
-    // 既存列と重複しない月のみ追加
-    const toAdd = months.filter(ym => !existingYms.has(ym));
-    if (toAdd.length === 0) return;
-
-    const headerSheetRow = headerRowIndex + 1; // 1始まり
-    let insertCol = sh.getLastColumn() + 1;
-
-    toAdd.forEach(ym => {
-      sh.getRange(headerSheetRow, insertCol).setValue(`${ym}_h`);
-      sh.getRange(headerSheetRow, insertCol + 1).setValue(`${ym}_w`);
-      insertCol += 2;
-    });
-    updatedSheets++;
+    return { updated, skipped };
   });
 
-  SpreadsheetApp.getUi().alert(
-    updatedSheets === 0
-      ? `${nextFy}年度の列はすでに存在します。`
-      : `${updatedSheets} シートに ${nextFy}年度（${months.length}ヶ月分）の列を追加しました。`
-  );
+  ui.alert(result.updated === 0
+    ? `${fy}年度の列はすでに全てのシートにあります。`
+    : `${result.updated} シートに ${fy}年度の列を追加しました。` + (result.skipped ? `\n（${result.skipped} シートは既にあるためスキップ）` : ''));
 }
