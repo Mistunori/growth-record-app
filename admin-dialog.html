@@ -88,14 +88,19 @@
   }
 
   function fail(err) {
-    statusEl.textContent = '';
+    const msg = 'エラー: ' + (err && err.message ? err.message : err);
     applyBtn.disabled = false;
-    content.appendChild(el('div', 'エラー: ' + (err && err.message ? err.message : err), 'errors'));
+    // 長い表の下に隠れないよう、下部の表示欄と本文の先頭の両方に出す
+    statusEl.textContent = msg;
+    statusEl.className = 'errors';
+    content.insertBefore(el('div', msg, 'errors'), content.firstChild);
+    window.scrollTo(0, 0);
   }
 
   applyBtn.addEventListener('click', () => {
     if (!fingerprint) return;
     applyBtn.disabled = true;
+    statusEl.className = '';
     statusEl.textContent = '保存中…';
     google.script.run
       .withSuccessHandler(r => {

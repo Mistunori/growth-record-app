@@ -68,6 +68,7 @@ function makeEnv({ email = 'owner@example.com', props = {}, sheets = {} } = {}) 
     getOwner: () => ({ getEmail: () => 'owner@example.com' }),
     insertSheet: n => add(n, []),
     getActiveSheet: () => sheetMap[order[0]],
+    getSpreadsheetTimeZone: () => 'Asia/Tokyo',
   };
   const ctx = {
     Session: { getActiveUser: () => ({ getEmail: () => email }) },
@@ -76,6 +77,7 @@ function makeEnv({ email = 'owner@example.com', props = {}, sheets = {} } = {}) 
     LockService: { getDocumentLock: () => ({ tryLock: () => true, releaseLock() {} }) },
     Utilities: {
       getUuid: () => crypto.randomUUID(),
+      formatDate: (d, tz, fmt) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d),
       DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
       computeDigest: (alg, s) => [...crypto.createHash('sha256').update(s, 'utf8').digest()].map(b => (b > 127 ? b - 256 : b)),
     },

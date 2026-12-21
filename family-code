@@ -62,7 +62,8 @@ function readMasterRows_() {
 }
 
 function formatBirthday_(v) {
-  if (v instanceof Date) return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+  // スクリプトとスプレッドシートのタイムゾーンが違っても1日ずれないよう、スプレッドシートのタイムゾーンで書式化する
+  if (v instanceof Date) return Utilities.formatDate(v, getSS_().getSpreadsheetTimeZone(), 'yyyy-MM-dd');
   return String(v == null ? '' : v).trim();
 }
 
@@ -205,7 +206,7 @@ function previewFamilyIdInit() {
     warnings: p.warnings,
     fingerprint: p.fingerprint,
     canApply: p.errors.length === 0 && p.assignments.length > 0,
-    summary: `${p.assignments.length} 組 ${people} 名に family_id を付けます（` +
+    summary: p.errors.length ? '' : `${p.assignments.length} 組 ${people} 名に family_id を付けます（` +
       [2, 3].map(n => `${n}人組 ${p.assignments.filter(a => a.members.length === n).length}`).join('、') +
       '）。sibling 列は変更しません。',
     families: p.assignments.map(a => ({ family_id: a.family_id, members: a.members.map(c => childInfo_(p.byCid.get(c))) })),
@@ -424,7 +425,7 @@ function compareSiblingSnapshot() {
 
 function computeSiblingHashes_() {
   const values = getSS_().getSheetByName(SHEET_MASTER).getDataRange().getValues();
-  const head = values[0];
+  const head = values[0].map(h => String(h).trim());
   const ti = head.indexOf('token'), ci = head.indexOf('child_id'), ni = head.indexOf('name');
   const out = [];
   for (let i = 1; i < values.length; i++) {
@@ -440,7 +441,7 @@ function computeSiblingHashes_() {
 /************ 整合性チェック（読み取り専用。結果は専用シートに書く） ************/
 /**
  * 入力シートと園児マスター・所属_年度の不一致を一覧にする。データは一切直さない。
- * 重複（シート内・シート横断の child_id、見出しの年月重複）、A列のマスター不在、氏名不一致、
+ * 重複（シート内・シート横断の child_id、(child_id, ym)、見出しの年月重複、園児マスターの child_id）、A列のマスター不在、氏名不一致、
  * クラス不一致（園児マスター / 所属_年度（当年度）/ 入力シートC列）、当年度の所属なし、
  * token の空欄・重複、family_id の検証エラーと sibling 列の未反映。
  */
@@ -498,6 +499,12 @@ function collectIntegrityIssues_() {
   const scan = scanInputSheets_(getInputSheets_());
 
   scan.errors.forEach(e => items.push({ kind: '重複', detail: e }));
+  buildLogRows_(scan.rows, new Set(byCid.keys())).errors.forEach(e => items.push({ kind: '重複', detail: e }));
+  const cidSeen = new Map();
+  m.rows.forEach(r => {
+    if (cidSeen.has(r.cid)) items.push({ kind: '重複', sheet: SHEET_MASTER, row: r.rowNum, cid: r.cid, detail: `園児マスターの child_id 重複（${cidSeen.get(r.cid)}行目 と ${r.rowNum}行目）` });
+    else cidSeen.set(r.cid, r.rowNum);
+  });
 
   const inputClass = new Map(); // cid -> [{sheet, cls}]
   scan.rows.forEach(r => {
@@ -567,7 +574,7 @@ function protectInputKeyColumns() {
         if (warningOnly) {
           p.setWarningOnly(true);
         } else {
-          p.addEditors(admins);
+          if (admins.length) p.addEditors(admins);
           if (p.canDomainEdit()) p.setDomainEdit(false);
           const others = p.getEditors().filter(e => {
             const em = String(e.getEmail() || '').trim().toLowerCase();

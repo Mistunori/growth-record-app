@@ -290,26 +290,9 @@ function rebuildLogFromInput() {
     const scan = scanInputSheets_(getInputSheets_());
     if (scan.errors.length) return { ok: false, errors: scan.errors };
 
-    const out = [];
-    const seenYm = new Map();
-    const ymErrors = [];
-    scan.rows.forEach(row => {
-      if (!masterIds.has(row.cid)) return;
-      row.months.forEach(m => {
-        const h = toNumberOrBlank_(row.values[m.hCol]);
-        const w = toNumberOrBlank_(row.values[m.wCol]);
-        if ((h !== '' || w !== '') && !(h === 0 && w === 0)) {
-          const key = row.cid + '|' + m.ym;
-          if (seenYm.has(key)) {
-            ymErrors.push(`(child_id, ym) 重複: ${row.cid} ${m.ym}（${seenYm.get(key)} と ${row.sheet} ${row.rowNum}行目）`);
-          } else {
-            seenYm.set(key, `${row.sheet} ${row.rowNum}行目`);
-          }
-          out.push([row.cid, String(m.ym), h, w]);
-        }
-      });
-    });
-    if (ymErrors.length) return { ok: false, errors: ymErrors };
+    const built = buildLogRows_(scan.rows, masterIds);
+    if (built.errors.length) return { ok: false, errors: built.errors };
+    const out = built.out;
 
     out.sort((a, b) => {
       if (a[0] !== b[0]) return a[0].localeCompare(b[0], undefined, {numeric: true});
@@ -356,7 +339,13 @@ function getInputSheets_() {
   const prop = String(PropertiesService.getScriptProperties().getProperty(INPUT_SHEETS_PROP) || '').trim();
   if (prop) {
     const names = prop.split(',').map(x => x.trim()).filter(Boolean);
-    return names.map(n => ss.getSheetByName(n)).filter(Boolean);
+    const missing = names.filter(n => !ss.getSheetByName(n));
+    if (missing.length) {
+      // 誤記のまま処理すると、そのシート分のデータがログから消えるため止める
+      throw new Error('スクリプトプロパティ ' + INPUT_SHEETS_PROP + ' に、存在しないシート名があります: ' + missing.join('、') +
+        '\nシート名を確認してからもう一度実行してください。');
+    }
+    return names.map(n => ss.getSheetByName(n));
   }
   return ss.getSheets().filter(sh => isInputSheetName_(sh.getName()));
 }
@@ -409,6 +398,33 @@ function scanInputSheets_(sheets) {
     }
   });
   return { rows, errors };
+}
+
+/**
+ * 入力シートの行から縦持ちログの行を作る。(child_id, ym) が2回出てきたらエラーにする。
+ * masterIds に無い child_id は除外する（卒園児は除外しない）。
+ */
+function buildLogRows_(rows, masterIds) {
+  const out = [];
+  const errors = [];
+  const seenYm = new Map();
+  rows.forEach(row => {
+    if (!masterIds.has(row.cid)) return;
+    row.months.forEach(m => {
+      const h = toNumberOrBlank_(row.values[m.hCol]);
+      const w = toNumberOrBlank_(row.values[m.wCol]);
+      if ((h !== '' || w !== '') && !(h === 0 && w === 0)) {
+        const key = row.cid + '|' + m.ym;
+        if (seenYm.has(key)) {
+          errors.push(`(child_id, ym) 重複: ${row.cid} ${m.ym}（${seenYm.get(key)} と ${row.sheet} ${row.rowNum}行目）`);
+        } else {
+          seenYm.set(key, `${row.sheet} ${row.rowNum}行目`);
+        }
+        out.push([row.cid, String(m.ym), h, w]);
+      }
+    });
+  });
+  return { out, errors };
 }
 
 /** エラー一覧をダイアログ用の文字列にする（多すぎる場合は先頭だけ） */
@@ -764,16 +780,25 @@ function buildMasterMap_() {
  * - マスターに無い child_id の行、A列が空の行は B・C列をそのまま残す（空にしない）。
  * - 変わるセルが無ければ書き込まない。変わった行数を返す。
  */
-function fillNameAndClass_(sh, firstDataSheetRow, lastRow, map, dryRun) {
+function fillNameAndClass_(sh, firstDataSheetRow, lastRow, map, dryRun, details) {
   const masterMap = map || buildMasterMap_();
   const n = lastRow - firstDataSheetRow + 1;
   const vals = sh.getRange(firstDataSheetRow, 1, n, 3).getValues();
   let changed = 0;
-  const bcVals = vals.map(([id, name, cls]) => {
+  const bcVals = vals.map(([id, name, cls], i) => {
     if (String(id == null ? '' : id).trim() === '') return [name, cls];
-    const m = masterMap.get(normalizeId_(id));
+    const cid = normalizeId_(id);
+    const m = masterMap.get(cid);
     if (!m) return [name, cls];
-    if (String(name) !== String(m.name) || String(cls) !== String(m.class)) changed++;
+    if (String(name) !== String(m.name) || String(cls) !== String(m.class)) {
+      changed++;
+      if (details) {
+        const parts = [];
+        if (String(name) !== String(m.name)) parts.push(`氏名「${name}」→「${m.name}」`);
+        if (String(cls) !== String(m.class)) parts.push(`クラス「${cls}」→「${m.class}」`);
+        details.push(`${sh.getName()} ${firstDataSheetRow + i}行目 ${cid}: ${parts.join('、')}`);
+      }
+    }
     return [m.name, m.class];
   });
   if (changed > 0 && !dryRun) sh.getRange(firstDataSheetRow, 2, n, 2).setValues(bcVals);
@@ -802,7 +827,8 @@ function fillFormulas() {
   const preview = fillFormulasLocked_(true);
   if (preview.rows === 0) { ui.alert(preview.message); return; }
   const ok = ui.alert('名前・クラスの同期',
-    preview.rows + ' 行の B・C列（氏名・クラス）を園児マスターの値に揃えます。よろしいですか？\n（A列 child_id は変更しません）',
+    preview.rows + ' 行の B・C列（氏名・クラス）を園児マスターの値に揃えます。よろしいですか？\n（A列 child_id は変更しません）\n\n' +
+    formatErrorList_(preview.details, 20),
     ui.ButtonSet.YES_NO);
   if (ok !== ui.Button.YES) return;
   ui.alert(withDocumentLock_(() => fillFormulasLocked_(false)).message);
@@ -810,8 +836,9 @@ function fillFormulas() {
 
 function fillFormulasLocked_(dryRun) {
   const sheets = getInputSheets_();
-  if (sheets.length === 0) return { rows: 0, message: '対象シートが見つかりません。' };
+  if (sheets.length === 0) return { rows: 0, details: [], message: '対象シートが見つかりません。' };
   const map = buildMasterMap_();
+  const details = [];
   let count = 0, rows = 0;
   sheets.forEach(sh => {
     const values = sh.getDataRange().getValues();
@@ -822,10 +849,10 @@ function fillFormulasLocked_(dryRun) {
     const lastRow = sh.getLastRow();
     if (firstDataSheetRow > lastRow) return;
 
-    rows += fillNameAndClass_(sh, firstDataSheetRow, lastRow, map, dryRun);
+    rows += fillNameAndClass_(sh, firstDataSheetRow, lastRow, map, dryRun, details);
     count++;
   });
-  return { rows, message: rows === 0 ? 'B・C列はすべて園児マスターと一致しています。' : count + ' シートを確認し、B・C列を ' + rows + ' 行更新しました。' };
+  return { rows, details, message: rows === 0 ? 'B・C列はすべて園児マスターと一致しています。' : count + ' シートを確認し、B・C列を ' + rows + ' 行更新しました。' };
 }
 
 /************ ⑤ 入力シートのソート ************/

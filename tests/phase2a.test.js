@@ -86,6 +86,7 @@ const colOf = (e, name) => masterGrid(e)[0].indexOf(name);
   assert.strictEqual(p.canApply, false);
   assert.match(p.errors.join('\n'), /片方向または不足/);
   assert.match(p.errors.join('\n'), /存在しない token/);
+  assert.strictEqual(p.summary, '', 'エラー時は summary を出さない');
   assert.throws(() => e.applyFamilyIdInit(p.fingerprint), /エラーがあるため/);
 }
 {
@@ -139,6 +140,12 @@ const inputHeader = ['child_id', 'name', 'class', '2026-04_h', '2026-04_w'];
   e.rebuildLogFromInput();
   assert.match(e.alerts.at(-1), /シート横断の child_id 重複: 1（入力_月次_ばら 3行目 と 入力_月次_ばら のコピー 3行目）/);
   assert.match(e.alerts.at(-1), /ログは変更していません/);
+  // INPUT_SHEETS に存在しないシート名があれば止める
+  e.props.INPUT_SHEETS = '入力_月次_ばら, 入力_月次_ばらら, 入力_月次_もも';
+  assert.throws(() => e.getInputSheets_(), /存在しないシート名があります: 入力_月次_ばらら、入力_月次_もも/);
+  const logBefore = JSON.stringify(e.sheets['ログ_縦持ち'].grid);
+  assert.throws(() => e.rebuildLogFromInput(), /存在しないシート名/);
+  assert.strictEqual(JSON.stringify(e.sheets['ログ_縦持ち'].grid), logBefore);
 }
 {
   const e = env({ sheets: {
@@ -169,6 +176,8 @@ const inputHeader = ['child_id', 'name', 'class', '2026-04_h', '2026-04_w'];
 {
   const e = env({ sheets: { '入力_月次_ばら': [['ばら'], inputHeader, ['1', '旧名', '旧クラス', '', ''], ['999', '残す', '残す', '', ''], ['3', '佐藤 一', 'ばら', '', '']] } });
   e.fillFormulas();
+  assert.match(e.alerts[0], /1 行の B・C列/);
+  assert.match(e.alerts[0], /入力_月次_ばら 3行目 1: 氏名「旧名」→「山田 太郎」、クラス「旧クラス」→「ばら」/);
   const g = e.sheets['入力_月次_ばら'].grid;
   assert.deepStrictEqual(g[2].slice(0, 3), ['1', '山田 太郎', 'ばら']);
   assert.deepStrictEqual(g[3].slice(0, 3), ['999', '残す', '残す'], 'マスターに無い行は空にしない');
@@ -191,10 +200,30 @@ const inputHeader = ['child_id', 'name', 'class', '2026-04_h', '2026-04_w'];
   assert(!kinds.includes('氏名不一致:6'), 'U+200E の違いは不一致にしない');
   assert(kinds.includes('クラス不一致:2'));
   assert(kinds.includes('当年度の所属なし:6'));
+  assert.strictEqual(e.formatBirthday_(new Date('2020-05-01T00:00:00+09:00')), '2020-05-01', 'スプレッドシートのタイムゾーンで書式化');
   assert(!kinds.includes('当年度の所属なし:7'), '卒園児は対象外');
   e.runIntegrityCheck();
   assert.strictEqual(e.sheets['整合性チェック結果'].grid[0][0], '種別');
   assert(!JSON.stringify(e.sheets['整合性チェック結果'].grid).includes('"t1"'), '結果に token を書かない');
+}
+
+// 整合性チェック: (child_id, ym) 重複・園児マスターの child_id 重複
+{
+  const e = env({ sheets: { '入力_月次_ばら': [['ばら'], [...inputHeader, '2026-04_h'], ['1', '山田 太郎', 'ばら', 100, 15, 101]] } });
+  masterGrid(e).push(row('001', '山田 太郎2', 'ばら', '2020-05-01', 't99'));
+  const details = e.collectIntegrityIssues_().filter(x => x.kind === '重複').map(x => x.detail).join('\n');
+  assert.match(details, /見出し重複/);
+  assert.match(details, /園児マスターの child_id 重複（2行目 と 10行目）/);
+}
+{
+  const e = env({ sheets: {
+    '入力_月次_ばら': [['ばら'], inputHeader, ['1', '山田 太郎', 'ばら', 100, 15]],
+    '入力_月次_もも': [['もも'], ['child_id', 'name', 'class', '2026-05_h', '2026-05_w', '2026-04_h', '2026-04_w'], ['2', '山田 花子', 'もも', '', '', 80, 10]],
+  } });
+  assert.deepStrictEqual(e.collectIntegrityIssues_().filter(x => /ym/.test(x.detail)), []);
+  e.sheets['入力_月次_もも'].grid[2][0] = '1';
+  const d = e.collectIntegrityIssues_().filter(x => x.kind === '重複').map(x => x.detail).join('\n');
+  assert.match(d, /\(child_id, ym\) 重複: 1 2026-04/);
 }
 
 // ---- 入力シートA〜C列の保護 ----
