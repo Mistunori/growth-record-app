@@ -168,7 +168,9 @@ function planEnrollment_() {
   const masterIds = new Set(m.rows.map(r => r.cid));
   const belongsIds = readBelongsChildIds_();
   const inputIdWhere = new Map();
-  scanInputSheets_(getInputSheets_()).rows.forEach(r => { if (!inputIdWhere.has(r.cid)) inputIdWhere.set(r.cid, `${r.sheet} ${r.rowNum}行目`); });
+  const inputScan = scanInputSheets_(getInputSheets_());
+  inputScan.errors.forEach(e => errors.push('入力シート: ' + e));
+  inputScan.rows.forEach(r => { if (!inputIdWhere.has(r.cid)) inputIdWhere.set(r.cid, `${r.sheet} ${r.rowNum}行目`); });
   const batchManual = [];
   E.rows.forEach(r => {
     if (r.result === ENROLL_DONE) return;
@@ -176,8 +178,9 @@ function planEnrollment_() {
     if (c.ok) batchManual.push(normalizeId_(c.value));
     if (r.recordedCid) batchManual.push(normalizeId_(r.recordedCid));
   });
-  // 自動採番は「既存データ（園児マスター全行・所属_年度）＋同じバッチ内の手入力 ID」の最大値＋1 から（退園者の番号も再利用しない）
-  let nextCid = maxNumeric_([...masterIds, ...belongsIds, ...batchManual]);
+  // 自動採番は「既存データ（園児マスター全行・所属_年度・入力シート）＋同じバッチ内の手入力 ID」の最大値＋1 から
+  // （退園者の番号も再利用しない。入力シートにだけ残った ID とも衝突させない）
+  let nextCid = maxNumeric_([...masterIds, ...belongsIds, ...inputIdWhere.keys(), ...batchManual]);
   const batchIds = new Map(); // normalizeId_ → 行番号
 
   const nameKey = (name, bd) => normalizeName_(name) + '|' + bd;
@@ -276,11 +279,11 @@ function planEnrollment_() {
       }
     }
     if (fid) family = { fid, isNew: false, joinCid: null };
-    if (resume && byCid.has(normalizeId_(r.recordedCid))) {
-      const already = famOfCid.get(normalizeId_(r.recordedCid));
-      if (already && family && already === family.fid) family = null; // 前回すでに組に入っている
+    if (resume && family && byCid.has(normalizeId_(r.recordedCid))) {
+      // 前回の実行で family_id まで書けている場合: 人数は数え直さないが、sibling 列の同期は保存時に必ず行う
+      if (famOfCid.get(normalizeId_(r.recordedCid)) === family.fid) family.already = true;
     }
-    if (family) {
+    if (family && !family.already) {
       const size = famSize.get(family.fid) + 1;
       famSize.set(family.fid, size);
       if (size > MAX_FAMILY_SIZE) errs.push(`${where}: 兄弟が ${size} 人になります（上限 ${MAX_FAMILY_SIZE} 人）`);
@@ -296,7 +299,7 @@ function planEnrollment_() {
   V.families.forEach((members, f) => famMembers.set(f, members.map(childInfo_)));
   newFamilyFor.forEach((f, sibCid) => famMembers.set(f, [childInfo_(byCid.get(sibCid))]));
   items.forEach(it => {
-    if (!it.family) return;
+    if (!it.family || it.family.already) return;
     const me = { child_id: it.cid + (it.manual ? '（手入力）' : '（自動採番予定）'), name: normalizeName_(it.name), class: it.cls, birthday: it.birthday };
     const list = famMembers.get(it.family.fid) || [];
     list.forEach(o => newPairs.push([o, me]));
@@ -308,7 +311,7 @@ function planEnrollment_() {
     kind: 'enroll',
     master: m.rows.map(r => [r.cid, r.token, r.familyRaw, r.name, r.birthday]),
     enroll: E.rows.map(r => [r.rowNum, String(r.manualCid), r.name, r.birthday, r.gender, r.cls, r.fyRaw, r.sheet, r.siblingCid, r.familyRaw, r.result, r.recordedCid]),
-    items: items.map(it => [it.rowNum, it.cid, it.sheet, it.family && it.family.fid]),
+    items: items.map(it => [it.rowNum, it.cid, it.sheet, it.family && it.family.fid, !!(it.family && it.family.already)]),
   });
   return { errors, warnings, items, newPairs, fingerprint };
 }
@@ -361,20 +364,21 @@ function applyEnrollment(fingerprint) {
       try {
         ensureMasterRow_(it, checked.url);
         // family_id は、新しい園児の行ができてから兄弟側と続けて書く（1人だけの組が残る時間を短くする）
-        let fid = null;
+        // syncFid: sibling 列を同期する組。前回の実行で family_id まで書けていた行（再開）でも必ず同期する
+        let syncFid = null;
         if (it.family) {
           if (it.family.isNew) {
             if (!newFamilyIds.has(it.family.fid)) newFamilyIds.set(it.family.fid, nextFamilyId_(readMasterRows_().rows));
-            fid = newFamilyIds.get(it.family.fid);
-            setFamilyIfBlank_(it.family.joinCid, fid);
+            syncFid = newFamilyIds.get(it.family.fid);
+            setFamilyIfBlank_(it.family.joinCid, syncFid);
           } else {
-            fid = it.family.fid;
+            syncFid = it.family.fid;
           }
-          setFamilyIfBlank_(it.cid, fid);
+          setFamilyIfBlank_(it.cid, syncFid);
         }
         ensureInputSheetRow_(it);
         ensureBelongsRow_(it);
-        if (fid) syncSiblingsFor_([fid]);
+        if (syncFid) syncSiblingsFor_([syncFid]);
         E.sh.getRange(it.rowNum, E.idx['登録日時'] + 1).setValue(new Date());
         setResult(it.rowNum, ENROLL_DONE, null);
         SpreadsheetApp.flush();
@@ -398,7 +402,7 @@ function masterFilterNotice_() {
   const m = readMasterRows_();
   const maxRow = m.rows.length ? Math.max(...m.rows.map(r => r.rowNum)) : 1;
   return maxRow > last
-    ? `\n\n注意: 園児マスターのフィルタ範囲（${last}行目まで）の外に行が追加されました。フィルタの範囲を ${maxRow}行目まで広げてください（データ > フィルタ表示の範囲を変更）。`
+    ? `\n\n注意: 園児マスターのフィルタ範囲（${last}行目まで）の外に行が追加されました。フィルタの範囲を ${maxRow}行目まで広げてください（データ > フィルタを削除 のあと、範囲を選び直して フィルタを作成）。`
     : '';
 }
 
@@ -488,6 +492,7 @@ function ensureBelongsRow_(it) {
     if (normalizeId_(v[i][ci]) === it.cid && Number(v[i][fi]) === it.fy) return;
   }
   const rowNum = sh.getLastRow() + 1;
+  if (rowNum > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 1);
   sh.getRange(rowNum, ci + 1).setNumberFormat('@');
   sh.getRange(rowNum, ci + 1).setValue(String(it.cid));
   sh.getRange(rowNum, fi + 1).setValue(it.fy);

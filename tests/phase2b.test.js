@@ -201,7 +201,7 @@ const grid = (e, n) => e.sheets[n].grid;
   const e = makeWorld([er('A', '2024-06-01', 'ベリー', FY)]);
   e.sheets['園児マスター'].getFilter = () => ({ getRange: () => ({ getLastRow: () => 9 }) });
   const r = e.applyEnrollment(e.previewEnrollment().fingerprint);
-  assert.match(r.message, /フィルタ範囲（9行目まで）の外に行が追加されました。フィルタの範囲を 10行目まで/);
+  assert.match(r.message, /フィルタ範囲（9行目まで）の外に行が追加されました。フィルタの範囲を 10行目まで広げてください（データ > フィルタを削除 のあと、範囲を選び直して フィルタを作成）/);
 }
 
 // ---- WEBAPP_URL 未設定・形式不正なら中止 ----
@@ -234,6 +234,40 @@ for (const url of [undefined, 'https://script.google.com/macros/s/x/dev']) {
   assert.strictEqual(grid(e, '園児マスター').filter(x => String(x[0]) === '21').length, 1, 'マスターに二重に追加しない');
   assert.strictEqual(grid(e, '所属_年度').filter(x => String(x[0]) === '21').length, 1);
   assert.deepStrictEqual(grid(e, '新入園_登録').slice(1).map(x => x[RES]), ['登録済', '登録済']);
+}
+
+// ---- 兄弟ありの行が入力シートで止まっても、再開後に sibling 列まで更新する ----
+{
+  const e = makeWorld([er('鈴木 八重', '2023-01-01', 'ばら', FY, '入力_月次_ばら', '6')], { baraBroken: true });
+  const p = e.previewEnrollment();
+  assert.deepStrictEqual(p.errors, []);
+  assert.throws(() => e.applyEnrollment(p.fingerprint), /止まりました/);
+  const g = grid(e, '園児マスター');
+  const byId = id => g.find(x => String(x[0]) === id);
+  assert.strictEqual(byId('21')[18], 'F0004', '前回の実行で family_id までは書けている');
+  assert.strictEqual(byId('6')[18], 'F0004');
+  assert.deepStrictEqual(byId('6').slice(8, 12), ['', '', '', ''], 'sibling 列はまだ');
+  grid(e, '入力_月次_ばら')[1] = inputHeader.slice();
+  const p2 = e.previewEnrollment();
+  assert.deepStrictEqual(p2.errors, []);
+  assert.deepStrictEqual(p2.items.map(i => [i.child_id, i.resume, i.family_id]), [['21', true, 'F0004']]);
+  assert.strictEqual(p2.newPairs.length, 0, 'すでにつながっている組は「新しくつながる組」に出さない');
+  e.applyEnrollment(p2.fingerprint);
+  assert.deepStrictEqual(byId('6').slice(8, 12), ['鈴木八重', byId('21')[5], '', '']);
+  assert.deepStrictEqual(byId('21').slice(8, 12), ['鈴木六', 't6', '', '']);
+  assert.strictEqual(grid(e, '新入園_登録')[1][RES], '登録済');
+  assert.strictEqual(e.props.FAMILY_ID_SEQ, '4', 'family_id を二重に発行しない');
+}
+
+// ---- 自動採番は入力シートにだけ残った ID とも衝突しない・入力シートの重複はエラー ----
+{
+  const e = makeWorld([er('A', '2024-06-01', 'ベリー', FY)]);
+  grid(e, '入力_月次_ラズベリー').push(['30', '入力シートだけ', 'ラズベリー', '', '']);
+  assert.deepStrictEqual(e.previewEnrollment().items.map(i => i.child_id), ['31']);
+  grid(e, '入力_月次_ラズベリー').push(['030', '重複', 'ラズベリー', '', '']);
+  const p = e.previewEnrollment();
+  assert.match(p.errors.join(), /入力シート: シート内の child_id 重複: 30/);
+  assert.strictEqual(p.canApply, false);
 }
 
 // ---- 確認後にシートが変わったら保存しない ----
