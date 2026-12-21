@@ -1,0 +1,93 @@
+// Google Apps Script の最小モック（テスト専用。本番コードには含めない）
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const ROOT = path.join(__dirname, '..');
+const FILES = ['main-code', 'add-column-code', 'family-code'];
+const SRC = FILES.map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
+
+function makeSheet(name, grid, log) {
+  const protections = [];
+  const sh = {
+    grid, protections, hidden: false,
+    getName: () => name,
+    getLastRow: () => { for (let i = grid.length - 1; i >= 0; i--) if ((grid[i] || []).some(v => v !== '' && v != null)) return i + 1; return 0; },
+    getLastColumn: () => Math.max(0, ...grid.map(r => { let n = 0; (r || []).forEach((v, j) => { if (v !== '' && v != null) n = j + 1; }); return n; })),
+    getMaxColumns: () => Math.max(26, ...grid.map(r => (r || []).length)),
+    insertColumnsAfter() {},
+    hideSheet() { sh.hidden = true; },
+    clearContents() { grid.length = 0; log.push([name, 'clearContents']); },
+    getDataRange() { return sh.getRange(1, 1, Math.max(1, sh.getLastRow()), Math.max(1, sh.getLastColumn())); },
+    getRange(r, c, nr = 1, nc = 1) {
+      if (typeof r === 'string') {
+        return { protect: () => { const p = makeProtection('RANGE', log, name + '!' + r); protections.push(p); p._list = protections; return p; } };
+      }
+      return {
+        getValues: () => { const o = []; for (let i = 0; i < nr; i++) { const row = []; for (let j = 0; j < nc; j++) row.push(((grid[r - 1 + i] || [])[c - 1 + j]) ?? ''); o.push(row); } return o; },
+        setValues: v => v.forEach((row, i) => row.forEach((x, j) => { grid[r - 1 + i] = grid[r - 1 + i] || []; grid[r - 1 + i][c - 1 + j] = x; log.push([name, r + i, c + j, x]); })),
+        setValue: x => { grid[r - 1] = grid[r - 1] || []; grid[r - 1][c - 1] = x; log.push([name, r, c, x]); },
+        setNumberFormat() {}, copyTo() {},
+        clearContent: () => { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) if (grid[r - 1 + i]) grid[r - 1 + i][c - 1 + j] = ''; },
+      };
+    },
+    getProtections: type => protections.filter(p => p.type === type),
+    protect: () => { const p = makeProtection('SHEET', log, name); protections.push(p); p._list = protections; return p; },
+  };
+  return sh;
+}
+
+function makeProtection(type, log, target) {
+  const p = {
+    type, desc: '', editors: ['owner@example.com', 'staff@example.com'], warning: false,
+    setDescription(d) { p.desc = d; return p; }, getDescription: () => p.desc,
+    addEditors(list) { if (p.failAdd) throw new Error('boom'); list.forEach(e => { if (!p.editors.includes(e)) p.editors.push(e); }); },
+    canDomainEdit: () => false, setDomainEdit() {},
+    getEditors: () => p.editors.map(e => ({ getEmail: () => e })),
+    removeEditors(es) { const rm = es.map(e => e.getEmail()); p.editors = p.editors.filter(e => !rm.includes(e)); },
+    setWarningOnly(b) { p.warning = b; },
+    remove() { const i = p._list.indexOf(p); if (i >= 0) p._list.splice(i, 1); log.push(['protection.remove', target, p.desc]); },
+  };
+  return p;
+}
+
+function makeEnv({ email = 'owner@example.com', props = {}, sheets = {} } = {}) {
+  const alerts = [], writes = [], dialogs = [];
+  const sheetMap = {};
+  const order = [];
+  const add = (n, g) => { sheetMap[n] = makeSheet(n, g, writes); if (!order.includes(n)) order.push(n); return sheetMap[n]; };
+  Object.keys(sheets).forEach(n => add(n, sheets[n]));
+  const ui = {
+    alert: (...a) => { alerts.push(a.filter(x => typeof x === 'string').join('|')); return 'YES'; },
+    ButtonSet: { OK: 'OK', YES_NO: 'YES_NO' }, Button: { YES: 'YES' },
+    showModalDialog: (h, t) => dialogs.push(t),
+  };
+  const ss = {
+    getSheetByName: n => sheetMap[n] || null,
+    getSheets: () => order.map(n => sheetMap[n]),
+    getOwner: () => ({ getEmail: () => 'owner@example.com' }),
+    insertSheet: n => add(n, []),
+    getActiveSheet: () => sheetMap[order[0]],
+    getSpreadsheetTimeZone: () => 'Asia/Tokyo',
+  };
+  const ctx = {
+    Session: { getActiveUser: () => ({ getEmail: () => email }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
+    SpreadsheetApp: { getUi: () => ui, flush() {}, getActiveSpreadsheet: () => ss, ProtectionType: { SHEET: 'SHEET', RANGE: 'RANGE' }, CopyPasteType: {} },
+    LockService: { getDocumentLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+    Utilities: {
+      getUuid: () => crypto.randomUUID(),
+      formatDate: (d, tz, fmt) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d),
+      DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
+      computeDigest: (alg, s) => [...crypto.createHash('sha256').update(s, 'utf8').digest()].map(b => (b > 127 ? b - 256 : b)),
+    },
+    HtmlService: { createTemplateFromFile: () => ({ evaluate: () => ({ setWidth() { return this; }, setHeight() { return this; } }) }) },
+    ScriptApp: { getService: () => ({ getUrl: () => '' }) },
+    console,
+  };
+  const names = [...SRC.matchAll(/^function ([A-Za-z0-9_]+)\s*\(/gm)].map(m => m[1]);
+  const api = new Function(...Object.keys(ctx), SRC + '\nreturn {' + names.join(',') + '};')(...Object.values(ctx));
+  return Object.assign(api, { alerts, writes, dialogs, sheets: sheetMap, props, addSheet: add });
+}
+
+module.exports = { makeEnv, SRC };

@@ -1,0 +1,595 @@
+/**
+ * family-code.gs
+ * 兄弟グループ管理（family_id を正本にした sibling 列の再計算）・整合性チェック・入力シートA〜C列の保護
+ *
+ * - 公開関数（末尾 _ なし）はすべて冒頭で requireAdmin_() を通す。
+ * - 管理画面（ダイアログ）に返すデータは child_id / family_id / 氏名 / クラス / 生年月日だけ。token は返さない。
+ * - 書き込みは withDocumentLock_() の中、ui.alert() はロックの外。
+ * - 園児マスターの列はヘッダー名で参照する。QRコード（M）・AutoCrat（O〜R）列には書き込まない。
+ */
+
+/************ 設定 ************/
+const COL_FAMILY = 'family_id';
+const FAMILY_ID_SEQ_PROP = 'FAMILY_ID_SEQ';           // 発行済み family_id の最大番号（欠番を再利用しない）
+const FAMILY_ID_PATTERN = /^F\d{4}$/;
+const MAX_FAMILY_SIZE = 3;                            // sibling 列が2枠のため
+const SIBLING_COLS = ['sibling_name_1', 'sibling_token_1', 'sibling_name_2', 'sibling_token_2'];
+const SHEET_SIBLING_SNAPSHOT = '_兄弟スナップショット';
+const SHEET_INTEGRITY_REPORT = '整合性チェック結果';
+const INPUT_KEY_PROTECT_DESC = '入力シートA〜C列保護（child_id・氏名・クラス）';
+const INPUT_KEY_PROTECT_MODE_PROP = 'INPUT_KEY_PROTECT_MODE'; // 'warning' なら警告のみ。それ以外は管理者のみ編集可
+
+/************ 園児マスターの読み取り ************/
+/** 園児マスターを読み、ヘッダー名で列を引いた行の一覧を返す */
+function readMasterRows_() {
+  const sh = getSS_().getSheetByName(SHEET_MASTER);
+  if (!sh) throw new Error('園児マスターが見つかりません');
+  const values = sh.getDataRange().getValues();
+  const header = values[0].map(h => String(h).trim());
+  const col = name => header.indexOf(name);
+  const idx = {
+    child: mustIndex_(header, 'child_id'),
+    name: mustIndex_(header, 'name'),
+    token: mustIndex_(header, 'token'),
+    birthday: col('birthday'),
+    cls: col('class'),
+    status: col(COL_STATUS),
+    family: col(COL_FAMILY),
+    sib: SIBLING_COLS.map(c => col(c)),
+  };
+  const cell = (r, i) => (i === -1 ? '' : r[i]);
+  const rows = [];
+  for (let i = 1; i < values.length; i++) {
+    const r = values[i];
+    const rawCid = String(cell(r, idx.child) == null ? '' : cell(r, idx.child)).trim();
+    if (!rawCid) continue;
+    rows.push({
+      rowNum: i + 1,
+      cid: normalizeId_(rawCid),
+      name: String(cell(r, idx.name) == null ? '' : cell(r, idx.name)),
+      cls: String(cell(r, idx.cls) == null ? '' : cell(r, idx.cls)).trim(),
+      birthday: formatBirthday_(cell(r, idx.birthday)),
+      token: String(cell(r, idx.token) || '').trim(),
+      graduated: idx.status !== -1 && isGraduated_(r[idx.status]),
+      familyRaw: idx.family === -1 ? '' : String(r[idx.family] == null ? '' : r[idx.family]),
+      sib: [
+        { name: String(cell(r, idx.sib[0]) || ''), token: String(cell(r, idx.sib[1]) || '').trim() },
+        { name: String(cell(r, idx.sib[2]) || ''), token: String(cell(r, idx.sib[3]) || '').trim() },
+      ],
+    });
+  }
+  return { sh, values, header, idx, rows };
+}
+
+function formatBirthday_(v) {
+  // スクリプトとスプレッドシートのタイムゾーンが違っても1日ずれないよう、スプレッドシートのタイムゾーンで書式化する
+  if (v instanceof Date) return Utilities.formatDate(v, getSS_().getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+  return String(v == null ? '' : v).trim();
+}
+
+/** 管理画面に出してよい項目だけの園児情報（token は含めない） */
+function childInfo_(row) {
+  return { child_id: row.cid, name: normalizeName_(row.name), class: row.cls, birthday: row.birthday };
+}
+
+function compareCid_(a, b) { return String(a).localeCompare(String(b), undefined, { numeric: true }); }
+
+function sha256Hex_(obj) {
+  const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(obj), Utilities.Charset.UTF_8);
+  return bytes.map(b => ((b + 256) % 256).toString(16).padStart(2, '0')).join('');
+}
+
+/************ family_id の検証 ************/
+/**
+ * family_id の書き方を確認する。正しいのは「F＋数字4桁」だけ。
+ * 全角・小文字・桁不足・前後の空白は「表記ゆれ」として不正扱いにし、直し方の候補を返す（自動では直さない）。
+ */
+function checkFamilyId_(raw) {
+  const s = String(raw == null ? '' : raw);
+  if (s === '') return { blank: true };
+  if (FAMILY_ID_PATTERN.test(s)) return { ok: true, value: s };
+  const half = s.trim()
+    .replace(/[Ａ-Ｚａ-ｚ０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .toUpperCase();
+  const m = half.match(/^F(\d{1,4})$/);
+  return { ok: false, suggestion: m ? 'F' + m[1].padStart(4, '0') : null };
+}
+
+/**
+ * family_id 列を検証し、正しい組だけを Map(family_id → rows) で返す。
+ * エラー: 表記ゆれ・1人だけの組・4人以上の組・token が空の園児が組に入っている
+ */
+function validateFamilies_(rows) {
+  const errors = [];
+  const families = new Map();
+  rows.forEach(row => {
+    const c = checkFamilyId_(row.familyRaw);
+    if (c.blank) return;
+    if (!c.ok) {
+      errors.push(`family_id の表記ゆれ: ${row.cid} ${normalizeName_(row.name)}（${row.rowNum}行目）「${row.familyRaw}」` +
+        (c.suggestion ? ` → 「${c.suggestion}」の誤りではありませんか` : ''));
+      return;
+    }
+    if (!families.has(c.value)) families.set(c.value, []);
+    families.get(c.value).push(row);
+  });
+  families.forEach((members, fid) => {
+    const names = members.map(r => `${r.cid} ${normalizeName_(r.name)}`).join('、');
+    if (members.length === 1) errors.push(`1人だけの family_id: ${fid}（${names}）`);
+    if (members.length > MAX_FAMILY_SIZE) errors.push(`${MAX_FAMILY_SIZE + 1}人以上の family_id: ${fid}（${members.length}人: ${names}）`);
+    members.forEach(r => { if (!r.token) errors.push(`token が空の園児が組に入っています: ${fid} ${r.cid}（${r.rowNum}行目）`); });
+  });
+  return { errors, families };
+}
+
+/** sibling_token のつながりを園児の組（child_id の組）として返す。存在しない token・自分自身へのリンクはエラー */
+function readSiblingLinks_(rows) {
+  const errors = [];
+  const warnings = [];
+  const byToken = new Map();
+  rows.forEach(r => {
+    if (!r.token) return;
+    if (byToken.has(r.token)) errors.push(`token の重複: ${byToken.get(r.token).cid} と ${r.cid}`);
+    else byToken.set(r.token, r);
+  });
+  const links = new Map(); // cid -> Set(cid)
+  rows.forEach(r => {
+    links.set(r.cid, new Set());
+    r.sib.forEach((s, i) => {
+      if (!s.token) return;
+      const target = byToken.get(s.token);
+      if (!target) { errors.push(`存在しない token へのリンク: ${r.cid} ${normalizeName_(r.name)} の sibling_token_${i + 1}`); return; }
+      if (target.cid === r.cid) { errors.push(`自分自身へのリンク: ${r.cid} の sibling_token_${i + 1}`); return; }
+      links.get(r.cid).add(target.cid);
+      if (s.name && normalizeName_(s.name) !== normalizeName_(target.name)) {
+        warnings.push(`sibling_name とリンク先の氏名が違います: ${r.cid} の sibling_name_${i + 1}「${normalizeName_(s.name)}」/ ${target.cid}「${normalizeName_(target.name)}」（既存値のまま残します）`);
+      }
+    });
+  });
+  return { errors, warnings, links, byToken };
+}
+
+function pairKey_(a, b) { return compareCid_(a, b) <= 0 ? a + '|' + b : b + '|' + a; }
+
+function pairInfo_(key, byCid) {
+  return key.split('|').map(cid => (byCid.has(cid) ? childInfo_(byCid.get(cid)) : { child_id: cid, name: '（不明）', class: '', birthday: '' }));
+}
+
+/************ family_id 初期付与 ************/
+/** 既存の sibling_token のつながりから family_id の割り当て案を作る（書き込みはしない） */
+function planFamilyIdInit_(m) {
+  const errors = [];
+  if (m.idx.family !== -1 && m.rows.some(r => String(r.familyRaw).trim() !== '')) {
+    errors.push('family_id 列にすでに値があります。初期付与は family_id が空のときだけ実行できます。');
+  }
+  const L = readSiblingLinks_(m.rows);
+  errors.push(...L.errors);
+  const byCid = new Map(m.rows.map(r => [r.cid, r]));
+
+  // つながり（無向）で組を作る
+  const parent = new Map(m.rows.map(r => [r.cid, r.cid]));
+  const find = x => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
+  L.links.forEach((set, a) => set.forEach(b => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); }));
+  const groups = new Map();
+  m.rows.forEach(r => { const root = find(r.cid); if (!groups.has(root)) groups.set(root, []); groups.get(root).push(r.cid); });
+
+  const comps = [...groups.values()].filter(g => g.length >= 2).map(g => g.sort(compareCid_));
+  comps.sort((a, b) => compareCid_(a[0], b[0]));
+  comps.forEach(g => {
+    const names = g.map(c => `${c} ${normalizeName_(byCid.get(c).name)}`).join('、');
+    if (g.length > MAX_FAMILY_SIZE) errors.push(`${MAX_FAMILY_SIZE + 1}人以上のつながり: ${names}`);
+    // 全員が他の全員とリンクしていること（片方向・不足があると family_id からの再計算で表示が変わる）
+    g.forEach(c => {
+      const expected = g.filter(x => x !== c);
+      const actual = L.links.get(c);
+      const missing = expected.filter(x => !actual.has(x));
+      if (missing.length) errors.push(`片方向または不足のリンク: ${c} ${normalizeName_(byCid.get(c).name)} から ${missing.join('、')} へのリンクがありません（組: ${names}）`);
+    });
+  });
+
+  const assignments = comps.map((g, i) => ({ family_id: 'F' + String(i + 1).padStart(4, '0'), members: g }));
+  const fingerprint = sha256Hex_({
+    kind: 'familyInit',
+    rows: m.rows.map(r => [r.cid, r.token, r.familyRaw, r.sib[0].token, r.sib[1].token]),
+    assignments,
+  });
+  return { errors, warnings: L.warnings, assignments, byCid, fingerprint };
+}
+
+function previewFamilyIdInit() {
+  requireAdmin_();
+  const m = readMasterRows_();
+  const p = planFamilyIdInit_(m);
+  const people = p.assignments.reduce((n, a) => n + a.members.length, 0);
+  return {
+    errors: p.errors,
+    warnings: p.warnings,
+    fingerprint: p.fingerprint,
+    canApply: p.errors.length === 0 && p.assignments.length > 0,
+    summary: p.errors.length ? '' : `${p.assignments.length} 組 ${people} 名に family_id を付けます（` +
+      [2, 3].map(n => `${n}人組 ${p.assignments.filter(a => a.members.length === n).length}`).join('、') +
+      '）。sibling 列は変更しません。',
+    families: p.assignments.map(a => ({ family_id: a.family_id, members: a.members.map(c => childInfo_(p.byCid.get(c))) })),
+  };
+}
+
+function applyFamilyIdInit(fingerprint) {
+  requireAdmin_();
+  return withDocumentLock_(() => {
+    const m = readMasterRows_();
+    const p = planFamilyIdInit_(m);
+    if (p.errors.length) throw new Error('エラーがあるため保存しませんでした。\n' + formatErrorList_(p.errors));
+    if (p.fingerprint !== fingerprint) throw new Error('確認画面を開いた後に園児マスターが変更されました。もう一度開き直してください。');
+
+    const sh = m.sh;
+    let col = m.idx.family + 1;
+    if (m.idx.family === -1) {
+      col = sh.getLastColumn() + 1;
+      if (col > sh.getMaxColumns()) sh.insertColumnsAfter(sh.getMaxColumns(), col - sh.getMaxColumns());
+      sh.getRange(1, col).setValue(COL_FAMILY);
+    }
+    if (isProtectedHeader_(m.header[col - 1] || COL_FAMILY)) throw new Error('family_id の書き込み先が保護対象の列です。');
+
+    const fidByCid = new Map();
+    p.assignments.forEach(a => a.members.forEach(c => fidByCid.set(c, a.family_id)));
+    const lastRow = sh.getLastRow();
+    if (lastRow >= 2) {
+      const out = [];
+      const cids = sh.getRange(2, m.idx.child + 1, lastRow - 1, 1).getValues();
+      cids.forEach(([v]) => {
+        const raw = String(v == null ? '' : v).trim();
+        out.push([raw ? (fidByCid.get(normalizeId_(raw)) || '') : '']);
+      });
+      const range = sh.getRange(2, col, lastRow - 1, 1);
+      range.setNumberFormat('@');
+      range.setValues(out);
+    }
+    const props = PropertiesService.getScriptProperties();
+    const seq = Math.max(Number(props.getProperty(FAMILY_ID_SEQ_PROP) || 0), p.assignments.length);
+    props.setProperty(FAMILY_ID_SEQ_PROP, String(seq));
+    SpreadsheetApp.flush();
+    return { message: `${p.assignments.length} 組に family_id を付けました（F0001〜F${String(p.assignments.length).padStart(4, '0')}）。` };
+  });
+}
+
+/** 新しい family_id を発行する（最大値＋1。欠番は再利用しない）。ロック内で呼ぶこと */
+function nextFamilyId_(rows) {
+  const props = PropertiesService.getScriptProperties();
+  let max = Number(props.getProperty(FAMILY_ID_SEQ_PROP) || 0);
+  rows.forEach(r => { const c = checkFamilyId_(r.familyRaw); if (c.ok) max = Math.max(max, Number(c.value.slice(1))); });
+  const next = max + 1;
+  if (next > 9999) throw new Error('family_id の番号が上限に達しました。');
+  props.setProperty(FAMILY_ID_SEQ_PROP, String(next));
+  return 'F' + String(next).padStart(4, '0');
+}
+
+/************ 兄弟リンクの再計算 ************/
+/**
+ * family_id から sibling_name/token 4列のあるべき値を計算し、差分を返す（書き込みはしない）。
+ * - 組の顔ぶれ（token の集合）が今と同じ行は書き換えない（並び順・sibling_name の表記を保つ）。
+ * - 変わる行は、兄弟を生年月日の古い順（同じなら child_id 順）に並べる。
+ *   今もリンクしている兄弟の sibling_name は既存値を残し、新しい兄弟だけ氏名から空白等を除いた値にする。
+ */
+function planSiblingSync_(m) {
+  const errors = [];
+  if (m.idx.family === -1) errors.push('園児マスターに family_id 列がありません。先に「family_id 初期付与」を実行してください。');
+  m.idx.sib.forEach((i, k) => { if (i === -1) errors.push(`園児マスターに ${SIBLING_COLS[k]} 列がありません。`); });
+  if (errors.length) return { errors, warnings: [], changes: [], newPairs: [], brokenPairs: [], byCid: new Map(), fingerprint: '' };
+
+  const V = validateFamilies_(m.rows);
+  errors.push(...V.errors);
+  const L = readSiblingLinks_(m.rows);
+  errors.push(...L.errors.filter(e => e.startsWith('token の重複')));
+  const byCid = new Map(m.rows.map(r => [r.cid, r]));
+  const famOf = new Map();
+  V.families.forEach((members, fid) => members.forEach(r => famOf.set(r.cid, fid)));
+
+  const byBirthday = (a, b) => {
+    const ba = a.birthday || '9999', bb = b.birthday || '9999';
+    return ba !== bb ? (ba < bb ? -1 : 1) : compareCid_(a.cid, b.cid);
+  };
+
+  const changes = [];
+  m.rows.forEach(r => {
+    const fid = famOf.get(r.cid);
+    const members = fid ? V.families.get(fid).filter(x => x.cid !== r.cid).sort(byBirthday) : [];
+    const current = r.sib.map(s => s.token).filter(Boolean);
+    const desired = members.map(x => x.token);
+    const same = current.length === desired.length && desired.every(t => current.indexOf(t) !== -1);
+    if (same) return;
+    const slots = members.map(x => {
+      const existing = r.sib.find(s => s.token === x.token);
+      return { name: existing && existing.name ? existing.name : normalizeName_(x.name), token: x.token };
+    });
+    while (slots.length < 2) slots.push({ name: '', token: '' });
+    changes.push({ rowNum: r.rowNum, cid: r.cid, slots });
+  });
+
+  const currentPairs = new Set();
+  L.links.forEach((set, a) => set.forEach(b => currentPairs.add(pairKey_(a, b))));
+  const desiredPairs = new Set();
+  V.families.forEach(members => {
+    for (let i = 0; i < members.length; i++) for (let j = i + 1; j < members.length; j++) desiredPairs.add(pairKey_(members[i].cid, members[j].cid));
+  });
+  const newPairs = [...desiredPairs].filter(k => !currentPairs.has(k)).sort();
+  const brokenPairs = [...currentPairs].filter(k => !desiredPairs.has(k)).sort();
+  const brokenLinks = L.errors.filter(e => e.startsWith('存在しない token') || e.startsWith('自分自身'));
+
+  const fingerprint = sha256Hex_({
+    kind: 'siblingSync',
+    rows: m.rows.map(r => [r.cid, r.token, r.familyRaw, r.sib[0].name, r.sib[0].token, r.sib[1].name, r.sib[1].token]),
+    changes,
+  });
+  return { errors, warnings: L.warnings.concat(brokenLinks.map(e => e + '（再計算で消えます）')), changes, newPairs, brokenPairs, byCid, fingerprint };
+}
+
+function previewSiblingSync() {
+  requireAdmin_();
+  const m = readMasterRows_();
+  const p = planSiblingSync_(m);
+  return {
+    errors: p.errors,
+    warnings: p.warnings,
+    fingerprint: p.fingerprint,
+    canApply: p.errors.length === 0 && p.changes.length > 0,
+    summary: p.errors.length ? '' : (p.changes.length === 0
+      ? '変更はありません（全員の sibling 列が family_id と一致しています）。'
+      : `${p.changes.length} 行の sibling 列を書き換えます。`),
+    newPairs: p.newPairs.map(k => pairInfo_(k, p.byCid)),
+    brokenPairs: p.brokenPairs.map(k => pairInfo_(k, p.byCid)),
+    changedRows: p.changes.map(c => childInfo_(p.byCid.get(c.cid))),
+  };
+}
+
+function applySiblingSync(fingerprint) {
+  requireAdmin_();
+  return withDocumentLock_(() => {
+    const m = readMasterRows_();
+    const p = planSiblingSync_(m);
+    if (p.errors.length) throw new Error('エラーがあるため保存しませんでした。\n' + formatErrorList_(p.errors));
+    if (p.fingerprint !== fingerprint) throw new Error('確認画面を開いた後に園児マスターが変更されました。もう一度開き直してください。');
+    writeSiblingChanges_(m, p.changes);
+    SpreadsheetApp.flush();
+    return { message: p.changes.length + ' 行の sibling 列を更新しました。' };
+  });
+}
+
+/** sibling 4列だけを書き込む（ヘッダー名で列を特定。保護対象列なら中止） */
+function writeSiblingChanges_(m, changes) {
+  m.idx.sib.forEach(i => { if (isProtectedHeader_(m.header[i])) throw new Error('sibling 列の位置に保護対象の列があります: ' + m.header[i]); });
+  changes.forEach(c => {
+    const vals = [c.slots[0].name, c.slots[0].token, c.slots[1].name, c.slots[1].token];
+    m.idx.sib.forEach((i, k) => m.sh.getRange(c.rowNum, i + 1).setValue(vals[k]));
+  });
+}
+
+/************ 確認画面（モーダルダイアログ） ************/
+function openFamilyIdInitDialog() {
+  requireAdmin_();
+  openAdminDialog_('familyInit', 'family_id 初期付与の確認');
+}
+
+function openSiblingSyncDialog() {
+  requireAdmin_();
+  openAdminDialog_('siblingSync', '兄弟リンク再計算の確認');
+}
+
+function openAdminDialog_(mode, title) {
+  const tpl = HtmlService.createTemplateFromFile('admin-dialog');
+  tpl.modeJson = JSON.stringify(mode);
+  const html = tpl.evaluate().setWidth(760).setHeight(560);
+  SpreadsheetApp.getUi().showModalDialog(html, title);
+}
+
+/************ 兄弟スナップショット（ゴールデン比較） ************/
+/**
+ * 全園児の「保護者画面に出る siblings」（getChildData_ と同じ masterFindByToken_ の結果）を
+ * ハッシュにして隠しシートに保存する。token そのものは保存しない。
+ */
+function saveSiblingSnapshot() {
+  requireAdmin_();
+  const n = withDocumentLock_(() => {
+    const rows = computeSiblingHashes_();
+    let sh = getSS_().getSheetByName(SHEET_SIBLING_SNAPSHOT);
+    if (!sh) { sh = getSS_().insertSheet(SHEET_SIBLING_SNAPSHOT); sh.hideSheet(); }
+    sh.clearContents(); // スナップショット専用シートのみ
+    const savedAt = new Date().toISOString();
+    const out = [['child_id', 'siblings_sha256', 'saved_at'], ...rows.map(r => [r.cid, r.hash, savedAt])];
+    sh.getRange(1, 1, out.length, 1).setNumberFormat('@');
+    sh.getRange(1, 1, out.length, 3).setValues(out);
+    SpreadsheetApp.flush();
+    return rows.length;
+  });
+  SpreadsheetApp.getUi().alert(n + ' 名分の兄弟表示を保存しました。変更後に「スナップショットと比較」で差分を確認できます。');
+}
+
+function compareSiblingSnapshot() {
+  requireAdmin_();
+  const ui = SpreadsheetApp.getUi();
+  const sh = getSS_().getSheetByName(SHEET_SIBLING_SNAPSHOT);
+  if (!sh || sh.getLastRow() < 2) { ui.alert('スナップショットがありません。先に「スナップショット保存」を実行してください。'); return; }
+  const saved = new Map(sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues().map(([c, h]) => [normalizeId_(c), String(h)]));
+  const current = computeSiblingHashes_();
+  const diffs = [];
+  const seen = new Set();
+  current.forEach(r => {
+    seen.add(r.cid);
+    if (!saved.has(r.cid)) diffs.push(`追加: ${r.cid} ${r.name}`);
+    else if (saved.get(r.cid) !== r.hash) diffs.push(`兄弟表示が変化: ${r.cid} ${r.name}`);
+  });
+  saved.forEach((h, cid) => { if (!seen.has(cid)) diffs.push(`スナップショットにあるが現在いない: ${cid}`); });
+  ui.alert('スナップショットと比較',
+    diffs.length === 0 ? `差分 0 件（${current.length} 名すべて一致）` : `差分 ${diffs.length} 件\n\n` + formatErrorList_(diffs),
+    ui.ButtonSet.OK);
+}
+
+function computeSiblingHashes_() {
+  const values = getSS_().getSheetByName(SHEET_MASTER).getDataRange().getValues();
+  const head = values[0].map(h => String(h).trim());
+  const ti = head.indexOf('token'), ci = head.indexOf('child_id'), ni = head.indexOf('name');
+  const out = [];
+  for (let i = 1; i < values.length; i++) {
+    const token = values[i][ti];
+    if (!token) continue;
+    const found = masterFindByToken_(values, token);
+    if (!found) continue;
+    out.push({ cid: normalizeId_(values[i][ci]), name: normalizeName_(values[i][ni]), hash: sha256Hex_(found.siblings) });
+  }
+  return out;
+}
+
+/************ 整合性チェック（読み取り専用。結果は専用シートに書く） ************/
+/**
+ * 入力シートと園児マスター・所属_年度の不一致を一覧にする。データは一切直さない。
+ * 重複（シート内・シート横断の child_id、(child_id, ym)、見出しの年月重複、園児マスターの child_id）、A列のマスター不在、氏名不一致、
+ * クラス不一致（園児マスター / 所属_年度（当年度）/ 入力シートC列）、当年度の所属なし、
+ * token の空欄・重複、family_id の検証エラーと sibling 列の未反映。
+ */
+function runIntegrityCheck() {
+  requireAdmin_();
+  const res = withDocumentLock_(() => {
+    const items = collectIntegrityIssues_();
+    let sh = getSS_().getSheetByName(SHEET_INTEGRITY_REPORT);
+    if (!sh) sh = getSS_().insertSheet(SHEET_INTEGRITY_REPORT);
+    sh.clearContents(); // チェック結果専用シートのみ
+    const out = [['種別', 'シート', '行', 'child_id', '内容'], ...items.map(x => [x.kind, x.sheet || '', x.row || '', x.cid || '', x.detail])];
+    sh.getRange(1, 1, out.length, 5).setNumberFormat('@');
+    sh.getRange(1, 1, out.length, 5).setValues(out);
+    SpreadsheetApp.flush();
+    const counts = {};
+    items.forEach(x => { counts[x.kind] = (counts[x.kind] || 0) + 1; });
+    return { total: items.length, counts };
+  });
+  const ui = SpreadsheetApp.getUi();
+  ui.alert('整合性チェック',
+    res.total === 0 ? '問題は見つかりませんでした。'
+      : `${res.total} 件見つかりました（「${SHEET_INTEGRITY_REPORT}」シートに一覧があります）。\n\n` +
+        Object.keys(res.counts).map(k => `・${k}: ${res.counts[k]} 件`).join('\n'),
+    ui.ButtonSet.OK);
+}
+
+function currentFiscalYear_() {
+  const now = new Date();
+  return now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+}
+
+/** 所属_年度から child_id → class（指定年度）を返す */
+function readBelongsForFy_(fy) {
+  const sh = getSS_().getSheetByName(SHEET_BELONGS);
+  const map = new Map();
+  if (!sh) return map;
+  const v = sh.getDataRange().getValues();
+  const h = v[0].map(x => String(x).trim());
+  const ci = h.indexOf('child_id'), fi = h.indexOf('fy'), ni = h.indexOf('class');
+  if (ci === -1 || fi === -1 || ni === -1) return map;
+  for (let i = 1; i < v.length; i++) {
+    if (Number(v[i][fi]) !== fy) continue;
+    const cid = String(v[i][ci] == null ? '' : v[i][ci]).trim();
+    if (cid) map.set(normalizeId_(cid), String(v[i][ni] == null ? '' : v[i][ni]).trim());
+  }
+  return map;
+}
+
+function collectIntegrityIssues_() {
+  const items = [];
+  const m = readMasterRows_();
+  const byCid = new Map(m.rows.map(r => [r.cid, r]));
+  const fy = currentFiscalYear_();
+  const belongs = readBelongsForFy_(fy);
+  const scan = scanInputSheets_(getInputSheets_());
+
+  scan.errors.forEach(e => items.push({ kind: '重複', detail: e }));
+  buildLogRows_(scan.rows, new Set(byCid.keys())).errors.forEach(e => items.push({ kind: '重複', detail: e }));
+  const cidSeen = new Map();
+  m.rows.forEach(r => {
+    if (cidSeen.has(r.cid)) items.push({ kind: '重複', sheet: SHEET_MASTER, row: r.rowNum, cid: r.cid, detail: `園児マスターの child_id 重複（${cidSeen.get(r.cid)}行目 と ${r.rowNum}行目）` });
+    else cidSeen.set(r.cid, r.rowNum);
+  });
+
+  const inputClass = new Map(); // cid -> [{sheet, cls}]
+  scan.rows.forEach(r => {
+    const mr = byCid.get(r.cid);
+    if (!mr) { items.push({ kind: 'A列のマスター不在', sheet: r.sheet, row: r.rowNum, cid: r.cid, detail: `園児マスターにいない child_id です（B列: ${normalizeName_(r.name)}）` }); return; }
+    if (normalizeName_(r.name) !== normalizeName_(mr.name)) {
+      items.push({ kind: '氏名不一致', sheet: r.sheet, row: r.rowNum, cid: r.cid, detail: `入力シート「${normalizeName_(r.name)}」/ 園児マスター「${normalizeName_(mr.name)}」` });
+    }
+    if (!inputClass.has(r.cid)) inputClass.set(r.cid, []);
+    inputClass.get(r.cid).push({ sheet: r.sheet, row: r.rowNum, cls: String(r.cls == null ? '' : r.cls).trim() });
+  });
+
+  m.rows.forEach(r => {
+    if (r.graduated) return;
+    const b = belongs.get(r.cid);
+    if (b === undefined) items.push({ kind: '当年度の所属なし', sheet: SHEET_BELONGS, cid: r.cid, detail: `${normalizeName_(r.name)}: 所属_年度に ${fy} 年度の行がありません` });
+    const ins = inputClass.get(r.cid) || [];
+    const vals = [r.cls, b, ...ins.map(x => x.cls)].filter(x => x !== undefined && x !== '');
+    if (new Set(vals).size > 1) {
+      items.push({
+        kind: 'クラス不一致', sheet: ins.map(x => x.sheet).join('、'), row: ins.map(x => x.row).join('、'), cid: r.cid,
+        detail: `${normalizeName_(r.name)}: 園児マスター「${r.cls}」/ 所属_年度(${fy})「${b === undefined ? '' : b}」/ 入力シートC列「${ins.map(x => x.cls).join('、')}」`,
+      });
+    }
+    if (!r.token) items.push({ kind: 'token 空欄', sheet: SHEET_MASTER, row: r.rowNum, cid: r.cid, detail: normalizeName_(r.name) });
+  });
+
+  const tokenSeen = new Map();
+  m.rows.forEach(r => {
+    if (!r.token) return;
+    if (tokenSeen.has(r.token)) items.push({ kind: 'token 重複', sheet: SHEET_MASTER, row: r.rowNum, cid: r.cid, detail: `${tokenSeen.get(r.token)} と同じ token です` });
+    else tokenSeen.set(r.token, r.cid);
+  });
+
+  if (m.idx.family !== -1) {
+    const p = planSiblingSync_(m);
+    p.errors.forEach(e => items.push({ kind: '兄弟（family_id）', detail: e }));
+    if (!p.errors.length && p.changes.length) {
+      items.push({ kind: '兄弟リンク未反映', detail: `${p.changes.length} 行の sibling 列が family_id と一致していません（「兄弟リンク再計算」で反映）: ${p.changes.map(c => c.cid).join('、')}` });
+    }
+  }
+  return items;
+}
+
+/************ 入力シートA〜C列の保護 ************/
+/**
+ * 対象の各入力シートの A〜C列（child_id・氏名・クラス）だけを範囲保護する。D列以降は職員が編集できるまま。
+ * - 既定: 編集できるのは実行者・オーナー・ADMIN_EMAILS のみ。
+ * - スクリプトプロパティ INPUT_KEY_PROTECT_MODE=warning なら「警告のみ」。
+ * - このスクリプトが作った保護（説明文で判別）だけを差し替える。新しい保護の設定が終わってから古い保護を消す。
+ */
+function protectInputKeyColumns() {
+  requireAdmin_();
+  const ui = SpreadsheetApp.getUi();
+  const warningOnly = String(PropertiesService.getScriptProperties().getProperty(INPUT_KEY_PROTECT_MODE_PROP) || '').trim().toLowerCase() === 'warning';
+  const names = withDocumentLock_(() => {
+    const me = getActiveUserEmail_();
+    const admins = getAdminEmails_();
+    let ownerEmail = '';
+    try { ownerEmail = String(getSS_().getOwner().getEmail() || '').toLowerCase(); } catch (e) {}
+    const allowed = new Set([me, ownerEmail, ...admins].filter(Boolean));
+    const done = [];
+    getInputSheets_().forEach(sh => {
+      const old = sh.getProtections(SpreadsheetApp.ProtectionType.RANGE).filter(p => p.getDescription() === INPUT_KEY_PROTECT_DESC);
+      const p = sh.getRange('A:C').protect().setDescription(INPUT_KEY_PROTECT_DESC);
+      try {
+        if (warningOnly) {
+          p.setWarningOnly(true);
+        } else {
+          if (admins.length) p.addEditors(admins);
+          if (p.canDomainEdit()) p.setDomainEdit(false);
+          const others = p.getEditors().filter(e => {
+            const em = String(e.getEmail() || '').trim().toLowerCase();
+            return em !== '' && !allowed.has(em);
+          });
+          if (others.length) p.removeEditors(others);
+        }
+      } catch (e) {
+        try { p.remove(); } catch (_) {}
+        throw new Error(`「${sh.getName()}」の保護に失敗したため中止しました（元の保護は残っています）: ${e.message}`);
+      }
+      old.forEach(o => o.remove());
+      done.push(sh.getName());
+    });
+    return done;
+  });
+  ui.alert(`${names.length} シートの A〜C列を保護しました（${warningOnly ? '警告のみ' : '管理者のみ編集可'}）。\nD列以降の月次入力はこれまでどおり編集できます。\n\n` + names.join('\n'));
+}

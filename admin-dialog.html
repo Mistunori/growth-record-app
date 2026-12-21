@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<style>
+  body { font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; font-size: 13px; color: #222; margin: 0; padding: 12px 16px; }
+  h3 { font-size: 14px; margin: 16px 0 6px; }
+  .summary { font-weight: bold; margin: 4px 0 8px; }
+  .errors { color: #b00020; }
+  .warnings { color: #8a5a00; }
+  ul { margin: 4px 0; padding-left: 20px; }
+  table { border-collapse: collapse; width: 100%; margin-bottom: 8px; }
+  th, td { border: 1px solid #ddd; padding: 3px 6px; text-align: left; vertical-align: top; white-space: pre-line; }
+  th { background: #f3f3f3; }
+  .footer { position: sticky; bottom: 0; background: #fff; padding: 10px 0 4px; border-top: 1px solid #eee; margin-top: 12px; }
+  button { font-size: 13px; padding: 6px 16px; margin-right: 8px; }
+  .primary { background: #1a73e8; color: #fff; border: none; border-radius: 4px; }
+  .primary:disabled { background: #9bbbe8; }
+  #status { margin-left: 8px; }
+</style>
+</head>
+<body>
+<div id="content">読み込み中…</div>
+<div class="footer">
+  <button id="applyBtn" class="primary" style="display:none">保存する</button>
+  <button id="closeBtn">閉じる</button>
+  <span id="status"></span>
+</div>
+<script>
+  // 管理画面には child_id / family_id / 氏名 / クラス / 生年月日 だけが届く（token はサーバーから返さない）
+  const MODE = <?!= modeJson ?>;
+  const FN = {
+    familyInit: { preview: 'previewFamilyIdInit', apply: 'applyFamilyIdInit' },
+    siblingSync: { preview: 'previewSiblingSync', apply: 'applySiblingSync' }
+  }[MODE];
+  let fingerprint = null;
+
+  const content = document.getElementById('content');
+  const applyBtn = document.getElementById('applyBtn');
+  const statusEl = document.getElementById('status');
+
+  function el(tag, text, cls) {
+    const e = document.createElement(tag);
+    if (text != null) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+  }
+  function list(title, items, cls) {
+    if (!items || !items.length) return;
+    content.appendChild(el('h3', title + '（' + items.length + ' 件）', cls));
+    const ul = el('ul', null, cls);
+    items.forEach(t => ul.appendChild(el('li', t)));
+    content.appendChild(ul);
+  }
+  function childText(c) {
+    return c.child_id + ' ' + c.name + '（' + (c.class || 'クラス不明') + '・' + (c.birthday || '生年月日なし') + '）';
+  }
+  function table(title, headers, rows) {
+    content.appendChild(el('h3', title + '（' + rows.length + ' 件）'));
+    if (!rows.length) { content.appendChild(el('div', 'なし')); return; }
+    const t = el('table');
+    const tr = el('tr');
+    headers.forEach(h => tr.appendChild(el('th', h)));
+    t.appendChild(tr);
+    rows.forEach(r => {
+      const row = el('tr');
+      r.forEach(v => row.appendChild(el('td', v)));
+      t.appendChild(row);
+    });
+    content.appendChild(t);
+  }
+
+  function render(res) {
+    content.textContent = '';
+    fingerprint = res.fingerprint;
+    if (res.summary) content.appendChild(el('div', res.summary, 'summary'));
+    list('エラー（保存できません）', res.errors, 'errors');
+    list('注意', res.warnings, 'warnings');
+    if (MODE === 'familyInit') {
+      table('付与する family_id', ['family_id', '兄弟'], (res.families || []).map(f => [f.family_id, f.members.map(childText).join('\n')]));
+    } else {
+      table('新しくつながる組', ['園児', '園児'], (res.newPairs || []).map(p => [childText(p[0]), childText(p[1])]));
+      table('切れる組', ['園児', '園児'], (res.brokenPairs || []).map(p => [childText(p[0]), childText(p[1])]));
+      table('sibling 列を書き換える行', ['園児'], (res.changedRows || []).map(c => [childText(c)]));
+    }
+    applyBtn.style.display = res.canApply ? '' : 'none';
+  }
+
+  function fail(err) {
+    const msg = 'エラー: ' + (err && err.message ? err.message : err);
+    applyBtn.disabled = false;
+    // 長い表の下に隠れないよう、下部の表示欄と本文の先頭の両方に出す
+    statusEl.textContent = msg;
+    statusEl.className = 'errors';
+    content.insertBefore(el('div', msg, 'errors'), content.firstChild);
+    window.scrollTo(0, 0);
+  }
+
+  applyBtn.addEventListener('click', () => {
+    if (!fingerprint) return;
+    applyBtn.disabled = true;
+    statusEl.className = '';
+    statusEl.textContent = '保存中…';
+    google.script.run
+      .withSuccessHandler(r => {
+        statusEl.textContent = '';
+        applyBtn.style.display = 'none';
+        content.textContent = '';
+        content.appendChild(el('div', r.message, 'summary'));
+      })
+      .withFailureHandler(fail)[FN.apply](fingerprint);
+  });
+  document.getElementById('closeBtn').addEventListener('click', () => google.script.host.close());
+
+  google.script.run.withSuccessHandler(render).withFailureHandler(err => { content.textContent = ''; fail(err); })[FN.preview]();
+</script>
+</body>
+</html>
