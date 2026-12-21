@@ -81,8 +81,8 @@
     if (MODE === 'familyInit') {
       table('付与する family_id', ['family_id', '兄弟'], (res.families || []).map(f => [f.family_id, f.members.map(childText).join('\n')]));
     } else if (MODE === 'enroll') {
-      table('登録する園児', ['行', 'child_id（予定）', '氏名', '生年月日', 'クラス', '入園年度', '入力シート', 'family_id'],
-        (res.items || []).map(it => [String(it.rowNum) + (it.resume ? '（再開）' : ''), it.child_id, it.name, it.birthday, it.class,
+      table('登録する園児', ['行', 'child_id', 'IDの決め方', '氏名', '生年月日', 'クラス', '入園年度', '入力シート', 'family_id'],
+        (res.items || []).map(it => [String(it.rowNum) + (it.resume ? '（再開）' : ''), it.child_id, it.idSource, it.name, it.birthday, it.class,
           it.fy == null ? '' : String(it.fy), it.sheet, it.family_id]));
       table('新しくつながる組', ['兄弟', '新入園児'], (res.newPairs || []).map(p => [childText(p[0]), childText(p[1])]));
     } else {

@@ -14,8 +14,9 @@ const row = (cid, name, cls, bd, tok, fid = '', sibs = []) => {
   return r;
 };
 const inputHeader = ['child_id', 'name', 'class', '2026-04_h', '2026-04_w'];
-const ENROLL_H = ['氏名', '生年月日', '性別', 'クラス', '入園年度', '入力シート', '兄弟のchild_id', 'family_id', '結果', '採番したchild_id', '登録日時'];
-const er = (name, bd, cls, fy, sheet = '', sib = '', fid = '') => [name, bd, '女', cls, String(fy), sheet, sib, fid, '', '', ''];
+const ENROLL_H = ['child_id', '氏名', '生年月日', '性別', 'クラス', '入園年度', '入力シート', '兄弟の child_id', 'family_id', '結果', '登録した child_id', '登録日時'];
+const er = (name, bd, cls, fy, sheet = '', sib = '', fid = '', cid = '') => [cid, name, bd, '女', cls, String(fy), sheet, sib, fid, '', '', ''];
+const RES = 9, REC = 10;
 
 function makeWorld(enrollRows, opts = {}) {
   const master = [H,
@@ -32,7 +33,7 @@ function makeWorld(enrollRows, opts = {}) {
     email: 'owner@example.com',
     props: { WEBAPP_URL: U, FAMILY_ID_SEQ: '3', ...(opts.props || {}) },
     sheets: {
-      '園児マスター': master,
+      '園児マスター': opts.master ? opts.master(master) : master,
       '所属_年度': [['child_id', 'fy', 'class'], ['1', FY, 'ばら'], ['20', FY - 3, 'さくら']], // 退園者の 20 も採番の基準
       '入力_月次_ベリー': [['ベリー'], inputHeader, ['5', '佐藤 三', 'ベリー', '', '']],
       '入力_月次_ラベンダー': [['ラベンダー'], inputHeader],
@@ -54,8 +55,9 @@ const grid = (e, n) => e.sheets[n].grid;
   const p = e.previewEnrollment();
   assert.deepStrictEqual(p.errors, []);
   assert.strictEqual(p.canApply, true);
-  assert.deepStrictEqual(p.items.map(i => [i.child_id, i.sheet, i.family_id]),
-    [['21', '入力_月次_ベリー', 'F0001'], ['22', '入力_月次_ラベンダー', '（新規1）'], ['23', '入力_月次_ばら', '']]);
+  assert.deepStrictEqual(p.items.map(i => [i.child_id, i.idSource, i.sheet, i.family_id]),
+    [['21', '自動採番予定', '入力_月次_ベリー', 'F0001'], ['22', '自動採番予定', '入力_月次_ラベンダー', '（新規1）'], ['23', '自動採番予定', '入力_月次_ばら', '']]);
+  assert.match(p.newPairs[0][1].child_id, /21（自動採番予定）/);
   assert.strictEqual(p.newPairs.length, 3, '1・2 と新入園児、6 と新入園児');
   assert(!/"t\d"/.test(JSON.stringify(p)) && !JSON.stringify(p).includes('exec?t='), 'プレビューに token を含めない');
 
@@ -86,12 +88,13 @@ const grid = (e, n) => e.sheets[n].grid;
   assert.deepStrictEqual(byId('6').slice(8, 12), ['鈴木七海', r22[5], '', '']);
   assert.deepStrictEqual(byId('7').slice(8, 12), ['', '', '', ''], '他の組の未反映分には触れない');
   // 入力シート・所属_年度
-  assert.deepStrictEqual(grid(e, '入力_月次_ベリー')[3].slice(0, 3), [21, '山田 三子', 'ベリー']);
-  assert.deepStrictEqual(grid(e, '入力_月次_ラベンダー')[2].slice(0, 3), [22, '鈴木 七海', 'ラベンダー']);
+  assert.deepStrictEqual(grid(e, '入力_月次_ベリー')[3].slice(0, 3), ['21', '山田 三子', 'ベリー']);
+  assert.deepStrictEqual(grid(e, '入力_月次_ラベンダー')[2].slice(0, 3), ['22', '鈴木 七海', 'ラベンダー']);
   assert.strictEqual(grid(e, '入力_月次_ラズベリー').length, 3, 'ラズベリーには入れない');
-  assert.deepStrictEqual(grid(e, '所属_年度').slice(3).map(x => x.slice(0, 3)), [[21, FY, 'ベリー'], [22, FY + 1, 'ラベンダー'], [23, FY, 'ばら']]);
+  assert.deepStrictEqual(grid(e, '所属_年度').slice(3).map(x => x.slice(0, 3)), [['21', FY, 'ベリー'], ['22', FY + 1, 'ラベンダー'], ['23', FY, 'ばら']]);
   // 結果の書き戻し
-  assert.deepStrictEqual(grid(e, '新入園_登録').slice(1).map(x => [x[8], String(x[9])]), [['登録済', '21'], ['登録済', '22'], ['登録済', '23']]);
+  assert.deepStrictEqual(grid(e, '新入園_登録').slice(1).map(x => [x[RES], x[REC]]), [['登録済', '21'], ['登録済', '22'], ['登録済', '23']]);
+  assert(grid(e, '新入園_登録').slice(1).every(x => x[0] === ''), '元の child_id 列（空欄）はそのまま');
   // もう一度開いても登録する行はない
   const p2 = e.previewEnrollment();
   assert.strictEqual(p2.items.length, 0);
@@ -135,6 +138,72 @@ const grid = (e, n) => e.sheets[n].grid;
   assert.match(p.errors.join(), /境界6.*自動振り分けの対象外/);
 }
 
+// ---- child_id の手入力と自動採番 ----
+{
+  // 手入力（既存最大より大きい 50）と空欄が混在: 空欄は 51 から
+  const e = makeWorld([
+    er('手入力', '2024-06-01', 'ベリー', FY, '', '', '', '50'),
+    er('自動1', '2024-07-01', 'ベリー', FY),
+    er('自動2', '2024-08-01', 'ベリー', FY),
+  ]);
+  const p = e.previewEnrollment();
+  assert.deepStrictEqual(p.errors, []);
+  assert.deepStrictEqual(p.items.map(i => [i.child_id, i.idSource]), [['50', '手入力'], ['51', '自動採番予定'], ['52', '自動採番予定']]);
+  e.applyEnrollment(p.fingerprint);
+  const eg = grid(e, '新入園_登録');
+  assert.deepStrictEqual(eg.slice(1).map(x => [x[0], x[REC]]), [['50', '50'], ['', '51'], ['', '52']], '元の入力は残し、確定した ID を書き戻す');
+  assert(grid(e, '園児マスター').some(x => x[0] === '50'));
+}
+{
+  // 手入力が既存最大より小さい未使用番号でも採用、空欄は既存最大＋1（21）
+  const e = makeWorld([er('手入力', '2024-06-01', 'ベリー', FY, '', '', '', '15'), er('自動', '2024-07-01', 'ベリー', FY)]);
+  assert.deepStrictEqual(e.previewEnrollment().items.map(i => i.child_id), ['15', '21']);
+}
+{
+  // 形式エラー（生の値で判定）と重複エラー
+  const e = makeWorld([
+    er('全角', '2024-06-01', 'ベリー', FY, '', '', '', '３０'),
+    er('空白', '2024-06-02', 'ベリー', FY, '', '', '', ' 31'),
+    er('途中空白', '2024-06-03', 'ベリー', FY, '', '', '', '3 2'),
+    er('記号', '2024-06-04', 'ベリー', FY, '', '', '', '33-1'),
+    er('英字', '2024-06-05', 'ベリー', FY, '', '', '', 'A34'),
+    er('卒園児と重複', '2024-06-06', 'ベリー', FY, '', '', '', '8'),
+    er('所属と重複', '2024-06-07', 'ベリー', FY, '', '', '', '20'),
+    er('入力シートと重複', '2024-06-08', 'ベリー', FY, '', '', '', '9'),
+    er('先頭ゼロ', '2024-06-09', 'ベリー', FY, '', '', '', '007'),
+    er('バッチ1', '2024-06-10', 'ベリー', FY, '', '', '', '40'),
+    er('バッチ2', '2024-06-11', 'ベリー', FY, '', '', '', '040'),
+  ], { master: g => { g[8][7] = '卒園'; return g; } });
+  const msg = e.previewEnrollment().errors.join('\n');
+  ['全角', '空白', '途中空白', '記号', '英字'].forEach(n => assert.match(msg, new RegExp(`（${n}）: child_id「.*」は半角数字だけ`)));
+  assert.match(msg, /（卒園児と重複）: child_id 8 は園児マスターにすでにあります/);
+  assert.match(msg, /（所属と重複）: child_id 20 は所属_年度にすでにあります/);
+  assert.match(msg, /（入力シートと重複）: child_id 9 は入力シートにすでにあります（入力_月次_ラズベリー 3行目）/);
+  assert.match(msg, /（先頭ゼロ）: child_id 007 は園児マスターにすでにあります/);
+  assert.match(msg, /（バッチ2）: child_id 40 が 新入園_登録 11行目と重複/);
+}
+{
+  // 数値セルの手入力も半角数字として受け付ける
+  const e = makeWorld([er('数値', '2024-06-01', 'ベリー', FY, '', '', '', 60)]);
+  assert.deepStrictEqual(e.previewEnrollment().items.map(i => [i.child_id, i.idSource]), [['60', '手入力']]);
+}
+
+// ---- 「登録済」の行はスキップ ----
+{
+  const done = er('済んだ子', '2024-05-01', 'ベリー', FY); done[RES] = '登録済'; done[REC] = '19';
+  const e = makeWorld([done, er('新しい子', '2024-06-01', 'ベリー', FY)]);
+  const p = e.previewEnrollment();
+  assert.deepStrictEqual(p.items.map(i => i.name), ['新しい子']);
+}
+
+// ---- 園児マスターのフィルタ範囲の案内 ----
+{
+  const e = makeWorld([er('A', '2024-06-01', 'ベリー', FY)]);
+  e.sheets['園児マスター'].getFilter = () => ({ getRange: () => ({ getLastRow: () => 9 }) });
+  const r = e.applyEnrollment(e.previewEnrollment().fingerprint);
+  assert.match(r.message, /フィルタ範囲（9行目まで）の外に行が追加されました。フィルタの範囲を 10行目まで/);
+}
+
 // ---- WEBAPP_URL 未設定・形式不正なら中止 ----
 for (const url of [undefined, 'https://script.google.com/macros/s/x/dev']) {
   const e = makeWorld([er('A', '2024-06-01', 'ベリー', FY)], { props: { WEBAPP_URL: url } });
@@ -153,9 +222,9 @@ for (const url of [undefined, 'https://script.google.com/macros/s/x/dev']) {
   assert.deepStrictEqual(p.errors, []);
   assert.throws(() => e.applyEnrollment(p.fingerprint), /2行目の登録中に止まりました（0 名は登録済み）/);
   const eg = grid(e, '新入園_登録');
-  assert.match(eg[1][8], /^処理中（エラー: /);
-  assert.strictEqual(String(eg[1][9]), '21');
-  assert.strictEqual(eg[2][8], '', '止まった後の行には手を付けない');
+  assert.match(eg[1][RES], /^処理中（エラー: /);
+  assert.strictEqual(eg[1][REC], '21');
+  assert.strictEqual(eg[2][RES], '', '止まった後の行には手を付けない');
   // 原因を直して再開
   grid(e, '入力_月次_ばら')[1] = inputHeader.slice();
   const p2 = e.previewEnrollment();
@@ -164,14 +233,14 @@ for (const url of [undefined, 'https://script.google.com/macros/s/x/dev']) {
   e.applyEnrollment(p2.fingerprint);
   assert.strictEqual(grid(e, '園児マスター').filter(x => String(x[0]) === '21').length, 1, 'マスターに二重に追加しない');
   assert.strictEqual(grid(e, '所属_年度').filter(x => String(x[0]) === '21').length, 1);
-  assert.deepStrictEqual(grid(e, '新入園_登録').slice(1).map(x => x[8]), ['登録済', '登録済']);
+  assert.deepStrictEqual(grid(e, '新入園_登録').slice(1).map(x => x[RES]), ['登録済', '登録済']);
 }
 
 // ---- 確認後にシートが変わったら保存しない ----
 {
   const e = makeWorld([er('A', '2024-06-01', 'ベリー', FY)]);
   const p = e.previewEnrollment();
-  grid(e, '新入園_登録')[1][3] = 'もも';
+  grid(e, '新入園_登録')[1][4] = 'もも';
   assert.throws(() => e.applyEnrollment(p.fingerprint), /変更されました/);
 }
 
