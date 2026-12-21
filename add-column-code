@@ -28,8 +28,19 @@ function onOpen() {
     .addItem('トークン・URL発行', 'ensureTokensAndUrls')
     .addItem('縦持ちログ更新', 'rebuildLogFromInput')
     .addItem('園児マスターを保護', 'protectMasterSheet')
+    .addItem('入力シートのA〜C列を保護', 'protectInputKeyColumns')
     .addSeparator()
+    .addItem('整合性チェック', 'runIntegrityCheck')
     .addItem('管理者チェック（自分の権限を確認）', 'checkAdminStatus')
+    .addToUi();
+
+  ui.createMenu('👪 兄弟管理')
+    .addItem('兄弟リンク再計算（確認画面）', 'openSiblingSyncDialog')
+    .addSeparator()
+    .addItem('スナップショット保存', 'saveSiblingSnapshot')
+    .addItem('スナップショットと比較', 'compareSiblingSnapshot')
+    .addSeparator()
+    .addItem('family_id 初期付与（最初の1回だけ）', 'openFamilyIdInitDialog')
     .addToUi();
 }
 
@@ -45,7 +56,7 @@ function addNewFiscalYearColumns() {
   requireAdmin_();
   const ui = SpreadsheetApp.getUi();
   const ss = getSS_();
-  const sheets = ss.getSheets().filter(s => s.getName().startsWith(SHEET_INPUT_PREFIX));
+  const sheets = getInputSheets_();
   if (sheets.length === 0) {
     ui.alert('対象シートが見つかりません。');
     return;
@@ -65,7 +76,7 @@ function addNewFiscalYearColumns() {
   }
 
   const confirm = ui.alert('年度更新の実行',
-    '全ての「' + SHEET_INPUT_PREFIX + '_」シートに ' + fy + '年度（' + fy + '-04〜' + (fy + 1) + '-03）の身長・体重列を追加します。よろしいですか？',
+    '対象の入力シート（' + sheets.length + ' 枚）に ' + fy + '年度（' + fy + '-04〜' + (fy + 1) + '-03）の身長・体重列を追加します。よろしいですか？',
     ui.ButtonSet.YES_NO);
   if (confirm !== ui.Button.YES) return;
 

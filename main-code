@@ -2,6 +2,14 @@
 const SHEET_MASTER = '園児マスター';
 const SHEET_BELONGS = '所属_年度';
 const SHEET_INPUT_PREFIX = '入力_月次';
+// 入力シートの許可リスト（スクリプトプロパティ、シート名のカンマ区切り）。設定があればこれだけを対象にする
+const INPUT_SHEETS_PROP = 'INPUT_SHEETS';
+// 許可リストが無いときに「入力_月次_」で始まっても対象外にするシート名（控え・複製）
+const INPUT_SHEET_EXCLUDE_PATTERNS = [/のコピー/, /^Copy of /i, /\(\d+\)\s*$/, /旧/, /控え/, /バックアップ/, /backup/i];
+// 並べ替えの対象外（2024生・2025生の混在シートは行を動かさない）
+const SORT_EXCLUDED_SHEETS = ['入力_月次_ラズベリー'];
+// 氏名比較で取り除く文字（空白・ゼロ幅文字・方向制御文字 U+200B〜U+200F・BOM）
+const NAME_NOISE_RE = /[\s\u200B-\u200F\uFEFF]+/g;
 const SHEET_LOG = 'ログ_縦持ち';
 
 const WEBAPP_URL_PROP = 'WEBAPP_URL';
@@ -276,33 +284,32 @@ function ensureTokensAndUrls() {
 function rebuildLogFromInput() {
   requireAdmin_();
 
-  withDocumentLock_(() => {
+  const result = withDocumentLock_(() => {
     const ss = getSS_();
-    const inputSheets = ss.getSheets().filter(s => s.getName().startsWith(SHEET_INPUT_PREFIX));
     const masterIds = readMasterIdSet_();
+    const scan = scanInputSheets_(getInputSheets_());
+    if (scan.errors.length) return { ok: false, errors: scan.errors };
+
     const out = [];
-
-    inputSheets.forEach(sh => {
-      const values = sh.getDataRange().getValues();
-      if (values.length < 2) return;
-      const headerRowIndex = findHeaderRowIndex_(values);
-      if (headerRowIndex < 0) return;
-      const header = values[headerRowIndex];
-      const idxChild = header.indexOf('child_id');
-      const months = parseMonthColumns_(header);
-
-      for (let r = headerRowIndex + 1; r < values.length; r++) {
-        const cid = normalizeId_(values[r][idxChild]);
-        if (!cid || !masterIds.has(cid)) continue;
-        months.forEach(m => {
-          const h = toNumberOrBlank_(values[r][m.hCol]);
-          const w = toNumberOrBlank_(values[r][m.wCol]);
-          if ((h !== '' || w !== '') && !(h === 0 && w === 0)) {
-            out.push([cid, String(m.ym), h, w]);
+    const seenYm = new Map();
+    const ymErrors = [];
+    scan.rows.forEach(row => {
+      if (!masterIds.has(row.cid)) return;
+      row.months.forEach(m => {
+        const h = toNumberOrBlank_(row.values[m.hCol]);
+        const w = toNumberOrBlank_(row.values[m.wCol]);
+        if ((h !== '' || w !== '') && !(h === 0 && w === 0)) {
+          const key = row.cid + '|' + m.ym;
+          if (seenYm.has(key)) {
+            ymErrors.push(`(child_id, ym) 重複: ${row.cid} ${m.ym}（${seenYm.get(key)} と ${row.sheet} ${row.rowNum}行目）`);
+          } else {
+            seenYm.set(key, `${row.sheet} ${row.rowNum}行目`);
           }
-        });
-      }
+          out.push([row.cid, String(m.ym), h, w]);
+        }
+      });
     });
+    if (ymErrors.length) return { ok: false, errors: ymErrors };
 
     out.sort((a, b) => {
       if (a[0] !== b[0]) return a[0].localeCompare(b[0], undefined, {numeric: true});
@@ -325,9 +332,93 @@ function rebuildLogFromInput() {
     SpreadsheetApp.flush();
 
     PropertiesService.getScriptProperties().setProperty(LOG_UPDATED_AT_PROP, new Date().toISOString());
+    return { ok: true };
   });
-  SpreadsheetApp.getUi().alert('縦持ちログを更新しました。');
+
+  const ui = SpreadsheetApp.getUi();
+  if (!result.ok) {
+    ui.alert('縦持ちログを更新できませんでした（ログは変更していません）',
+      '入力シートに重複があります。修正してからもう一度実行してください。\n\n' + formatErrorList_(result.errors),
+      ui.ButtonSet.OK);
+    return;
+  }
+  ui.alert('縦持ちログを更新しました。');
 }
+
+/************ 入力シートの判定と読み取り ************/
+/**
+ * 対象の入力シートを返す。
+ * - スクリプトプロパティ INPUT_SHEETS（シート名のカンマ区切り）があれば、その名前のシートだけ（無い名前は無視）。
+ * - 無ければ「入力_月次_」で始まり、INPUT_SHEET_EXCLUDE_PATTERNS（「のコピー」など）に当たらないシート。
+ */
+function getInputSheets_() {
+  const ss = getSS_();
+  const prop = String(PropertiesService.getScriptProperties().getProperty(INPUT_SHEETS_PROP) || '').trim();
+  if (prop) {
+    const names = prop.split(',').map(x => x.trim()).filter(Boolean);
+    return names.map(n => ss.getSheetByName(n)).filter(Boolean);
+  }
+  return ss.getSheets().filter(sh => isInputSheetName_(sh.getName()));
+}
+
+function isInputSheetName_(name) {
+  const prop = String(PropertiesService.getScriptProperties().getProperty(INPUT_SHEETS_PROP) || '').trim();
+  if (prop) return prop.split(',').map(x => x.trim()).indexOf(name) !== -1;
+  if (!name.startsWith(SHEET_INPUT_PREFIX + '_')) return false;
+  return !INPUT_SHEET_EXCLUDE_PATTERNS.some(re => re.test(name));
+}
+
+/**
+ * 入力シートを読み、データ行の一覧と重複エラーを返す（書き込みはしない）。
+ * エラー: シート内の child_id 重複 / シート横断の child_id 重複 / 同じ年月の列が2つある見出し。
+ */
+function scanInputSheets_(sheets) {
+  const rows = [];
+  const errors = [];
+  const firstSeen = new Map(); // cid -> {sheet, rowNum}
+  sheets.forEach(sh => {
+    const name = sh.getName();
+    const values = sh.getDataRange().getValues();
+    if (values.length < 2) return;
+    const headerRowIndex = findHeaderRowIndex_(values);
+    if (headerRowIndex < 0) return;
+    const header = values[headerRowIndex];
+    const idxChild = header.indexOf('child_id');
+
+    const colCount = new Map();
+    header.forEach(c => {
+      const m = String(c).trim().match(/^(\d{4}-\d{2})_(h|w)$/);
+      if (m) colCount.set(String(c).trim(), (colCount.get(String(c).trim()) || 0) + 1);
+    });
+    colCount.forEach((n, col) => { if (n > 1) errors.push(`見出し重複: ${name} の「${col}」列が ${n} 個あります`); });
+
+    const months = parseMonthColumns_(header);
+    for (let r = headerRowIndex + 1; r < values.length; r++) {
+      const raw = String(values[r][idxChild] == null ? '' : values[r][idxChild]).trim();
+      if (!raw) continue;
+      const cid = normalizeId_(raw);
+      const rowNum = r + 1;
+      const prev = firstSeen.get(cid);
+      if (prev) {
+        const kind = prev.sheet === name ? 'シート内の child_id 重複' : 'シート横断の child_id 重複';
+        errors.push(`${kind}: ${cid}（${prev.sheet} ${prev.rowNum}行目 と ${name} ${rowNum}行目）`);
+      } else {
+        firstSeen.set(cid, { sheet: name, rowNum });
+      }
+      rows.push({ sheet: name, rowNum, cid, name: values[r][1], cls: values[r][2], values: values[r], months });
+    }
+  });
+  return { rows, errors };
+}
+
+/** エラー一覧をダイアログ用の文字列にする（多すぎる場合は先頭だけ） */
+function formatErrorList_(errors, max) {
+  const limit = max || 30;
+  const shown = errors.slice(0, limit).map(e => '・' + e).join('\n');
+  return errors.length > limit ? shown + `\n…ほか ${errors.length - limit} 件` : shown;
+}
+
+function normalizeName_(v) { return String(v == null ? '' : v).replace(NAME_NOISE_RE, ''); }
 
 /************ 高速データ取得ロジック（ChatGPT改善反映版） ************/
 function getChildData_(token, targetFy) {
@@ -667,15 +758,26 @@ function buildMasterMap_() {
 }
 
 /** A列の child_id を元にマスターMapを参照し、B列=氏名・C列=クラスを値として書き込む */
-function fillNameAndClass_(sh, firstDataSheetRow, lastRow) {
-  const map = buildMasterMap_();
-  const aVals = sh.getRange(firstDataSheetRow, 1, lastRow - firstDataSheetRow + 1, 1).getValues();
-  const bcVals = aVals.map(([id]) => {
-    const cid = normalizeId_(id);
-    const m = map.get(cid);
-    return m ? [m.name, m.class] : ['', ''];
+/**
+ * A列の child_id をキーに、B列=氏名・C列=クラスをマスターの値に揃える（値の同期。数式は使わない）。
+ * - A列は読むだけで書き換えない。
+ * - マスターに無い child_id の行、A列が空の行は B・C列をそのまま残す（空にしない）。
+ * - 変わるセルが無ければ書き込まない。変わった行数を返す。
+ */
+function fillNameAndClass_(sh, firstDataSheetRow, lastRow, map, dryRun) {
+  const masterMap = map || buildMasterMap_();
+  const n = lastRow - firstDataSheetRow + 1;
+  const vals = sh.getRange(firstDataSheetRow, 1, n, 3).getValues();
+  let changed = 0;
+  const bcVals = vals.map(([id, name, cls]) => {
+    if (String(id == null ? '' : id).trim() === '') return [name, cls];
+    const m = masterMap.get(normalizeId_(id));
+    if (!m) return [name, cls];
+    if (String(name) !== String(m.name) || String(cls) !== String(m.class)) changed++;
+    return [m.name, m.class];
   });
-  sh.getRange(firstDataSheetRow, 2, bcVals.length, 2).setValues(bcVals);
+  if (changed > 0 && !dryRun) sh.getRange(firstDataSheetRow, 2, n, 2).setValues(bcVals);
+  return changed;
 }
 
 /** A列に値がある実データの最終行番号を返す */
@@ -690,20 +792,27 @@ function getActualLastRow_(sh, firstDataSheetRow) {
 
 /************ ③ 名前・クラスを最新に更新 ************/
 /**
- * 「入力_月次_」で始まる全シートのデータ行に対し、
- * マスターを参照した氏名・クラスの値を B・C列に再書き込みする。
+ * 対象の入力シート（getInputSheets_）のデータ行に対し、
+ * マスターを参照した氏名・クラスの値を B・C列に同期する（変わるセルがある行だけ）。
  * 行を追加した後に B・C列が空になった場合に使用する。
  */
 function fillFormulas() {
   requireAdmin_();
-  SpreadsheetApp.getUi().alert(withDocumentLock_(() => fillFormulasLocked_()));
+  const ui = SpreadsheetApp.getUi();
+  const preview = fillFormulasLocked_(true);
+  if (preview.rows === 0) { ui.alert(preview.message); return; }
+  const ok = ui.alert('名前・クラスの同期',
+    preview.rows + ' 行の B・C列（氏名・クラス）を園児マスターの値に揃えます。よろしいですか？\n（A列 child_id は変更しません）',
+    ui.ButtonSet.YES_NO);
+  if (ok !== ui.Button.YES) return;
+  ui.alert(withDocumentLock_(() => fillFormulasLocked_(false)).message);
 }
 
-function fillFormulasLocked_() {
-  const ss = getSS_();
-  const sheets = ss.getSheets().filter(s => s.getName().startsWith(SHEET_INPUT_PREFIX));
-  if (sheets.length === 0) return '対象シートが見つかりません。';
-  let count = 0;
+function fillFormulasLocked_(dryRun) {
+  const sheets = getInputSheets_();
+  if (sheets.length === 0) return { rows: 0, message: '対象シートが見つかりません。' };
+  const map = buildMasterMap_();
+  let count = 0, rows = 0;
   sheets.forEach(sh => {
     const values = sh.getDataRange().getValues();
     const headerRowIndex = findHeaderRowIndex_(values);
@@ -713,10 +822,10 @@ function fillFormulasLocked_() {
     const lastRow = sh.getLastRow();
     if (firstDataSheetRow > lastRow) return;
 
-    fillNameAndClass_(sh, firstDataSheetRow, lastRow);
+    rows += fillNameAndClass_(sh, firstDataSheetRow, lastRow, map, dryRun);
     count++;
   });
-  return count + ' シートのB・C列を補完しました。';
+  return { rows, message: rows === 0 ? 'B・C列はすべて園児マスターと一致しています。' : count + ' シートを確認し、B・C列を ' + rows + ' 行更新しました。' };
 }
 
 /************ ⑤ 入力シートのソート ************/
@@ -775,8 +884,7 @@ function sortInputSheets() {
 }
 
 function sortInputSheetsLocked_() {
-  const ss = getSS_();
-  const sheets = ss.getSheets().filter(s => s.getName().startsWith(SHEET_INPUT_PREFIX));
+  const sheets = getInputSheets_().filter(sh => SORT_EXCLUDED_SHEETS.indexOf(sh.getName()) === -1);
   if (sheets.length === 0) return '対象シートが見つかりません。';
   let count = 0;
   sheets.forEach(sh => {
@@ -788,15 +896,19 @@ function sortInputSheetsLocked_() {
     sortSheetData_(sh, firstDataSheetRow);
     count++;
   });
-  return count + ' シートをクラス順にソートしました。';
+  return count + ' シートをクラス順にソートしました。\n（' + SORT_EXCLUDED_SHEETS.join('、') + ' は行を動かさない方針のため対象外）';
 }
 
 /** アクティブシート1枚だけをクラス順にソートする */
 function sortActiveSheet() {
   requireAdmin_();
   const sh = getSS_().getActiveSheet();
-  if (!sh.getName().startsWith(SHEET_INPUT_PREFIX)) {
-    SpreadsheetApp.getUi().alert('入力_月次_ で始まるシートを選択してください。');
+  if (!isInputSheetName_(sh.getName())) {
+    SpreadsheetApp.getUi().alert('対象の入力シート（入力_月次_…）を選択してください。');
+    return;
+  }
+  if (SORT_EXCLUDED_SHEETS.indexOf(sh.getName()) !== -1) {
+    SpreadsheetApp.getUi().alert('「' + sh.getName() + '」は行を動かさない方針のため並べ替えできません。');
     return;
   }
   const values = sh.getDataRange().getValues();
