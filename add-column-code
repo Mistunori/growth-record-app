@@ -34,6 +34,11 @@ function onOpen() {
     .addItem('管理者チェック（自分の権限を確認）', 'checkAdminStatus')
     .addToUi();
 
+  ui.createMenu('🌱 新入園')
+    .addItem('登録シートを準備', 'setupEnrollmentSheet')
+    .addItem('新入園を登録（確認画面）', 'openEnrollDialog')
+    .addToUi();
+
   ui.createMenu('👪 兄弟管理')
     .addItem('兄弟リンク再計算（確認画面）', 'openSiblingSyncDialog')
     .addSeparator()

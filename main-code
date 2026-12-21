@@ -192,15 +192,12 @@ function ensureTokensAndUrls() {
   requireAdmin_();
   const ui = SpreadsheetApp.getUi();
 
-  const webappUrl = String(PropertiesService.getScriptProperties().getProperty(WEBAPP_URL_PROP) || '').trim();
-  if (!webappUrl) {
-    ui.alert('スクリプトプロパティ ' + WEBAPP_URL_PROP + ' が未設定のため中止しました。\n配布済みURLと同じ /exec のURLを設定してから実行してください。');
+  const checked = getValidWebappUrl_();
+  if (checked.error) {
+    ui.alert(checked.error);
     return;
   }
-  if (!WEBAPP_URL_PATTERN.test(webappUrl)) {
-    ui.alert(WEBAPP_URL_PROP + ' の形式が正しくないため中止しました。\n設定値: ' + webappUrl + '\n（https://script.google.com/macros/s/…/exec の形式が必要です）');
-    return;
-  }
+  const webappUrl = checked.url;
 
   const result = withDocumentLock_(() => {
     const sh = getSS_().getSheetByName(SHEET_MASTER);
@@ -254,12 +251,12 @@ function ensureTokensAndUrls() {
         changed = true;
       }
       if (!url) {
-        url = `${webappUrl}?t=${encodeURIComponent(token)}`;
+        url = buildParentUrl_(webappUrl, token);
         sh.getRange(rowNum, idxUrl + 1).setValue(url);
         changed = true;
       }
       if (idxQr !== -1 && !qr) {
-        sh.getRange(rowNum, idxQr + 1).setValue(`https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(url)}`);
+        sh.getRange(rowNum, idxQr + 1).setValue(buildQrUrl_(url));
         changed = true;
       }
       if (changed) updated++;
@@ -273,6 +270,17 @@ function ensureTokensAndUrls() {
   }
   ui.alert(msg);
 }
+
+/** WEBAPP_URL を確認する。未設定・形式不正なら error に中止理由を入れて返す */
+function getValidWebappUrl_() {
+  const url = String(PropertiesService.getScriptProperties().getProperty(WEBAPP_URL_PROP) || '').trim();
+  if (!url) return { error: 'スクリプトプロパティ ' + WEBAPP_URL_PROP + ' が未設定のため中止しました。\n配布済みURLと同じ /exec のURLを設定してから実行してください。' };
+  if (!WEBAPP_URL_PATTERN.test(url)) return { error: WEBAPP_URL_PROP + ' の形式が正しくないため中止しました。\n設定値: ' + url + '\n（https://script.google.com/macros/s/…/exec の形式が必要です）' };
+  return { url };
+}
+
+function buildParentUrl_(webappUrl, token) { return `${webappUrl}?t=${encodeURIComponent(token)}`; }
+function buildQrUrl_(parentUrl) { return `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(parentUrl)}`; }
 
 /************ ② 入力 → 縦持ちログ更新 ************/
 /**
