@@ -7,6 +7,9 @@
  * - 入力シートは、クラス名から enrollSheetForClass_（ENROLL_CLASS_SHEETS）で決める。
  *   今いるシートと違う園児だけ、全部の月の値を移動先へ写し、写せたことを確かめてから元の行を消す。
  *   （同じ child_id が2枚の入力シートにあると、縦持ちログの更新が重複エラーで止まるため、元の行は残せない）
+ * - 年度末は、移動先シート（学年）と、園児ごとのクラス名（オリーブ1・オリーブ2 など）を分けて受け取る。
+ *   行の移動には移動先シートを使い、クラス名は園児マスター・所属_年度・入力シートC列に書く。
+ *   クラス名から引いたシートと移動先シートが違えばエラーにする（だから再開用のログには、クラス名だけ残せば行き先が決まる）。
  * - 年度末は「①翌年度の列を追加 → ②入力シートのタブ名を変更 → ③この画面で進級」の順に行う。
  *   タブ名の変更が先なら、クラスごと持ち上がる園児の行は動かない。混合のラズベリーや留年など、シートが変わる園児だけが動く。
  * - 進め方: クラス替え_ログ に「処理中」と行き先を記録 → 所属_年度 → 入力シート → 園児マスター → ログを「完了」に。
@@ -60,8 +63,8 @@ function getClassChangeData() {
 }
 
 /**
- * request: { mode: 'mid' | 'year', fy, items: [{ cid, to }] }。途中で止まった処理の続きは { mode: 'resume' }。
- * to はクラス名。年度末では「卒園」「変更しない」も使える。
+ * request: { mode: 'mid' | 'year', fy, items: [{ cid, to, sheet }] }。途中で止まった処理の続きは { mode: 'resume' }。
+ * to はクラス名。sheet は年度末だけで使い、移動先の入力シート名か「卒園」「変更しない」。空ならクラス名から決める。
  */
 function previewClassChange(request) {
   requireAdmin_();
@@ -174,7 +177,7 @@ function planClassChange_(request) {
     mode = req.mode === 'mid' ? CLASS_CHANGE_MID : CLASS_CHANGE_YEAR;
     fy = mode === CLASS_CHANGE_MID ? fyNow : Number(req.fy);
     if (fy !== fyNow && fy !== fyNow + 1) throw new Error(`対象年度は今年度（${fyNow}）か来年度（${fyNow + 1}）で指定してください。`);
-    items = normalizeClassChangeItems_(req.items);
+    items = normalizeClassChangeItems_(req.items, mode);
     if (mode === CLASS_CHANGE_MID && items.length > CLASS_CHANGE_MID_MAX) throw new Error(`年度途中のクラス替えは、一度に ${CLASS_CHANGE_MID_MAX} 名までです。`);
   }
 
@@ -191,6 +194,7 @@ function planClassChange_(request) {
   const already = [];
   const skipped = [];
   const missingTo = [];
+  const missingClass = [];
   const unknownClasses = new Map();
   const seen = new Set();
 
@@ -226,7 +230,7 @@ function planClassChange_(request) {
       }
       return;
     }
-    if (!item.to) { missingTo.push(r); return; }
+    if (!item.to) { (item.sheet ? missingClass : missingTo).push(r); return; }
     if (mode === CLASS_CHANGE_YEAR && item.to === CLASS_CHANGE_SKIP) {
       skipped.push({ child_id: r.cid, name: normalizeName_(r.name), class: r.cls });
       return;
@@ -237,9 +241,14 @@ function planClassChange_(request) {
       sources: grids.filter(g => g.rowOf.has(r.cid)).map(g => g.name), moves: false,
     };
     if (!graduate) {
-      const sheet = enrollSheetForClass_(item.to);
-      if (!sheet) {
+      const classSheet = enrollSheetForClass_(item.to);
+      if (!classSheet) {
         errors.push(`${who(r)}: クラス「${item.to}」から入力シートを決められません（組番号は半角数字で、例: ポピー1）`);
+        return;
+      }
+      const sheet = item.sheet || classSheet;
+      if (sheet !== classSheet) {
+        errors.push(`${who(r)}: 移動先シート「${sheet}」とクラス「${item.to}」が合いません（「${item.to}」のシートは「${classSheet}」です）`);
         return;
       }
       if (!gridOf.has(sheet)) {
@@ -267,6 +276,7 @@ function planClassChange_(request) {
   });
 
   if (missingTo.length) errors.push(`移動先が指定されていない園児が ${missingTo.length} 名います: ${missingTo.map(r => `${who(r)}（${r.cls || 'クラス空欄'}）`).join('、')}`);
+  if (missingClass.length) errors.push(`クラス名が指定されていない園児が ${missingClass.length} 名います: ${missingClass.map(r => `${who(r)}（${r.cls || 'クラス空欄'}）`).join('、')}`);
   unknownClasses.forEach((n, cls) => warnings.push(`クラス「${cls}」（${n} 名）は園児マスターにまだ無いクラス名です。打ち間違いでないか確認してください`));
 
   // 入力シートの重複。再開のときは、写し終えて元の行を消す前の園児が2枚に並んでいるのが正常なので、対象の園児の重複だけは許す
@@ -334,14 +344,22 @@ function planClassChange_(request) {
   return { errors, warnings, renameHints, mode, fy, resume, ops, already, skipped, fingerprint };
 }
 
-/** 画面から届いた { cid, to } を確かめる。形が正しくなければ止める */
-function normalizeClassChangeItems_(items) {
+/**
+ * 画面から届いた { cid, to, sheet } を確かめる。形が正しくなければ止める。
+ * sheet の「卒園」「変更しない」は to に移す（以降は to だけを見ればよい）。年度途中では sheet を使わない。
+ */
+function normalizeClassChangeItems_(items, mode) {
   if (!Array.isArray(items) || items.length === 0) throw new Error('園児が選ばれていません。');
   return items.map(x => {
     const o = x && typeof x === 'object' ? x : {};
     const cid = typeof o.cid === 'string' || typeof o.cid === 'number' ? String(o.cid).trim() : '';
     if (!cid) throw new Error('child_id の指定が正しくありません。画面を開き直してください。');
-    return { cid: normalizeId_(cid), to: typeof o.to === 'string' ? o.to.trim().slice(0, 50) : '' };
+    const text = v => (typeof v === 'string' ? v.trim().slice(0, 100) : '');
+    const to = text(o.to);
+    const sheet = mode === CLASS_CHANGE_YEAR ? text(o.sheet) : '';
+    if (sheet === STATUS_GRADUATED || sheet === CLASS_CHANGE_SKIP) return { cid: normalizeId_(cid), to: sheet, sheet: '' };
+    if (sheet && (to === STATUS_GRADUATED || to === CLASS_CHANGE_SKIP)) throw new Error(`${cid}: 「${to}」はクラス名ではなく、移動先シートの欄で選んでください。`);
+    return { cid: normalizeId_(cid), to, sheet };
   });
 }
 
