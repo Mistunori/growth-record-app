@@ -4,7 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const ROOT = path.join(__dirname, '..');
-const FILES = ['main-code', 'add-column-code', 'family-code', 'enroll-code', 'graduate-delete-code', 'measure-check-code', 'class-change-code', 'graduate-print-code'];
+const FILES = ['main-code', 'add-column-code', 'family-code', 'enroll-code', 'graduate-delete-code', 'measure-check-code', 'class-change-code', 'graduate-print-code', 'graduate-photo-code'];
 const SRC = FILES.map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
 
 function makeSheet(name, grid, log) {
@@ -74,8 +74,8 @@ function makeProtection(type, log, target) {
   return p;
 }
 
-function makeEnv({ email = 'owner@example.com', props = {}, sheets = {} } = {}) {
-  const alerts = [], writes = [], dialogs = [];
+function makeEnv({ email = 'owner@example.com', props = {}, sheets = {}, fetch = () => { throw new Error('UrlFetchApp は使えません'); } } = {}) {
+  const alerts = [], writes = [], dialogs = [], cache = {};
   const sheetMap = {};
   const order = [];
   const add = (n, g) => { sheetMap[n] = makeSheet(n, g, writes); if (!order.includes(n)) order.push(n); return sheetMap[n]; };
@@ -100,17 +100,23 @@ function makeEnv({ email = 'owner@example.com', props = {}, sheets = {} } = {}) 
     LockService: { getDocumentLock: () => ({ tryLock: () => true, releaseLock() {} }) },
     Utilities: {
       getUuid: () => crypto.randomUUID(),
+      base64Encode: b => Buffer.from(b).toString('base64'),
       formatDate: (d, tz, fmt) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d),
       DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
       computeDigest: (alg, s) => [...crypto.createHash('sha256').update(s, 'utf8').digest()].map(b => (b > 127 ? b - 256 : b)),
     },
-    HtmlService: { createTemplateFromFile: () => ({ evaluate: () => ({ setWidth() { return this; }, setHeight() { return this; } }) }) },
-    ScriptApp: { getService: () => ({ getUrl: () => '' }) },
+    HtmlService: { createHtmlOutput: s => s, createTemplateFromFile: () => ({ evaluate: () => ({ setWidth() { return this; }, setHeight() { return this; } }) }) },
+    ScriptApp: {
+      getService: () => ({ getUrl: () => '' }), getScriptId: () => 'SCRIPT_ID',
+      newStateToken: () => { const t = { args: {} }; const b = { withMethod(m) { t.method = m; return b; }, withArgument(k, v) { t.args[k] = v; return b; }, withTimeout(s) { t.timeout = s; return b; }, createToken: () => JSON.stringify(t) }; return b; },
+    },
+    CacheService: { getUserCache: () => ({ get: k => cache[k] ?? null, put: (k, v) => { cache[k] = v; }, remove: k => { delete cache[k]; } }) },
+    UrlFetchApp: { fetch },
     console,
   };
   const names = [...SRC.matchAll(/^function ([A-Za-z0-9_]+)\s*\(/gm)].map(m => m[1]);
   const api = new Function(...Object.keys(ctx), SRC + '\nreturn {' + names.join(',') + '};')(...Object.values(ctx));
-  return Object.assign(api, { alerts, writes, dialogs, sheets: sheetMap, props, addSheet: add });
+  return Object.assign(api, { alerts, writes, dialogs, cache, sheets: sheetMap, props, addSheet: add });
 }
 
 module.exports = { makeEnv, SRC };

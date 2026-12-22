@@ -190,12 +190,14 @@ for (const e of [world(), world({ omitLog: true })]) {
   assert.match(html, /\.sheet:last-child \{ break-after: auto; \}/);
   // 1人につき、表面 → 裏面 の順で2ページ
   assert.match(html, /wrap\.appendChild\(s\.panel\); wrap\.appendChild\(s\.front\.sheet\); wrap\.appendChild\(s\.back\.sheet\);/);
-  // 紙面で見切れを起こさない。写真はブラウザの中だけで扱い、サーバーを呼ぶのは一覧と紙面データの2つだけ
+  // 紙面で見切れを起こさない。写真はブラウザの中だけで扱い、写真をサーバーへ送る呼び出しは無い（Googleフォトの分は call() で受け取るだけ）
   assert(!/overflow: hidden/.test(html));
   assert.match(html, /URL\.createObjectURL/);
   assert.deepStrictEqual([...html.matchAll(/^\s*\.(getGraduate\w+)\((.*)\);$/gm)].map(m => [m[1], /photo|blob|file/i.test(m[2])]),
     [['getGraduatePrintPages', false], ['getGraduatePrintData', false]]);
-  assert.strictEqual((html.match(/google\.script\.run/g) || []).length, 2);
+  assert.strictEqual((html.match(/google\.script\.run/g) || []).length, 3);
+  assert.deepStrictEqual([...html.replace(/room\(\)/g, 'n').matchAll(/[^\w]call\('(\w+)', ([^)]*)\)/g)].map(m => m[1] + ':' + m[2]).sort(),
+    ['checkGraduatePhotoPick:s.id', 'endGraduatePhotoPick:p.id', 'endGraduatePhotoPick:s.id', 'fetchGraduatePhoto:s.id, m.id', 'startGraduatePhotoPick:n', 'startGraduatePhotoPick:n, true']);
   assert(!/fetch\(|XMLHttpRequest|sendBeacon|localStorage|indexedDB/.test(html));
   // 写真を選ぶ欄は印刷に出さない
   assert.match(html, /el\('div', null, 'photos noprint'\)/);

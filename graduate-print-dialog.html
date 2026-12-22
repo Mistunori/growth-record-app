@@ -50,6 +50,7 @@
   .drop.over { background: #e8f0ec; }
   .thumb { text-align: center; }
   .thumb img { display: block; height: 72px; max-width: 150px; object-fit: contain; margin: 0 auto 4px; }
+  .photos .stop { font-size: 11px; padding: 2px 6px; margin-left: 8px; }
   .thumb button { font-size: 11px; padding: 2px 6px; }
 
   /* ---- 紙面。1人＝表面と裏面の2ページ。画面でも紙と同じ寸法（mm）で組むので、見えているとおりに印刷される ----
@@ -162,7 +163,7 @@
 
 <script>
   // サーバーから届くのは child_id / 氏名 / クラス / 生年月日 / 性別 / 在園・卒園 / 身長・体重だけ（保護者用の URL などは届かない）。
-  // 写真はパソコンの中だけで扱い、サーバーへは送らない。画面と紙面に出す文字はすべて textContent と SVG の DOM で入れる（HTML として埋め込まない）。
+  // 写真はこの画面の中だけで扱い、サーバーへは送らない（Googleフォトから選んだ写真は、サーバーを通って届くだけで、どこにも保存しない）。画面と紙面に出す文字はすべて textContent と SVG の DOM で入れる（HTML として埋め込まない）。
   const NOISE_RE = /[\s\u200B-\u200F\uFEFF]+/g;
   const NO_CLASS = '（クラスなし）';
   const FIELDS = { title: 'fTitle', nursery: 'fNursery', issued: 'fIssued', message: 'fMessage' };
@@ -188,6 +189,7 @@
   let sheets = [];             // 紙面。{ child, panel, front, back }
   let drawing = Promise.resolve(); // 紙面の組み立て。終わってから印刷する
   let drawNo = 0;              // 最新の組み立ての番号。古い組み立ては途中でやめる
+  let pick = null;             // Googleフォトで選んでいる途中の状態。{ cid, text, link, linkText, id }。同時に1人だけ
   const photos = new Map();    // child_id → [{ url, w, h }]。この画面の中だけにあり、どこにも送らない・保存しない
 
   const $ = id => document.getElementById(id);
@@ -588,8 +590,8 @@
     return { url: URL.createObjectURL(blob), w: canvas.width, h: canvas.height };
   }
   /** files を園児の写真に足す。at があれば、その位置の写真と差し替える */
-  async function addPhotos(cid, files, at) {
-    const errors = [];
+  async function addPhotos(cid, files, at, note) {
+    const errors = note ? [note] : [];
     let left = 0;
     for (const file of [...files]) {
       const list = photos.get(cid) || [];
@@ -607,6 +609,79 @@
     if (left) errors.push('写真は1人 ' + PHOTO_MAX + '枚までです。' + left + '枚は入れていません。');
     redrawChild(cid, errors.join('\n'));
   }
+  // ---- Googleフォトから選ぶ（選ぶ画面は別のタブで開く。写真の受け取りは graduate-photo-code） ----
+  function call(name, ...args) {
+    return new Promise((ok, ng) => google.script.run.withSuccessHandler(ok).withFailureHandler(ng)[name](...args));
+  }
+  const pause = sec => new Promise(ok => setTimeout(ok, sec * 1000));
+  /** 園児の写真の欄だけを描き直す */
+  function redrawPanel(cid, message) {
+    const s = sheets.find(x => x.child.child_id === cid);
+    if (!s || step !== 'pages') return;
+    const panel = photoPanel(s.child, message);
+    if (s.panel.classList.contains('first')) panel.classList.add('first');
+    s.panel.replaceWith(panel);
+    s.panel = panel;
+  }
+  function stopPick(message) {
+    const p = pick;
+    pick = null;
+    if (!p) return;
+    if (p.id) call('endGraduatePhotoPick', p.id).catch(() => {});
+    redrawPanel(p.cid, message);
+  }
+  async function pickFromGoogle(cid) {
+    // 押した直後でないとタブを開けないので、先に空のタブを開いておく。開けなければ、欄に出すリンクから開いてもらう
+    const tab = window.open('about:blank', '_blank');
+    if (tab) tab.opener = null;
+    stopPick();
+    const me = pick = { cid, text: 'Googleフォトを準備しています…' };
+    const alive = () => pick === me && step === 'pages';
+    const show = (text, link, linkText) => { Object.assign(me, { text, link, linkText }); redrawPanel(cid); };
+    const room = () => PHOTO_MAX - (photos.get(cid) || []).length;
+    redrawPanel(cid);
+    try {
+      let s = await call('startGraduatePhotoPick', room()), first = true;
+      if (s.authUrl) {
+        if (tab && alive()) tab.location.href = s.authUrl;
+        show('別のタブで、写真のある Google アカウントを選び、許可してください。終わると、ここに続きが出ます。', s.authUrl, 'タブが開かないときはこちら');
+        const end = Date.now() + 10 * 60000;
+        do {
+          await pause(3);
+          if (!alive()) return;
+          if (Date.now() > end) throw new Error('接続を待つ時間が過ぎました。もう一度「Googleフォトから選ぶ」を押してください。');
+          s = await call('startGraduatePhotoPick', room(), true);
+        } while (s.waiting);
+        first = false;
+      }
+      me.id = s.id;
+      if (!alive()) { if (tab && first) tab.close(); call('endGraduatePhotoPick', s.id).catch(() => {}); return; }
+      if (first && tab) tab.location.href = s.url;
+      show(first ? '別のタブの Googleフォトで写真を選び、「完了」を押してください（あと' + room() + '枚まで）。' : '接続しました。続けて Googleフォトを開き、写真を選んで「完了」を押してください（あと' + room() + '枚まで）。',
+        s.url, first ? 'タブが開かないときはこちら' : 'Googleフォトを開く');
+      const end = Date.now() + s.limit * 1000;
+      let got;
+      do {
+        await pause(Math.max(2, s.every));
+        if (!alive()) return;
+        if (Date.now() > end) throw new Error('写真を選ぶ時間が過ぎました。もう一度「Googleフォトから選ぶ」を押してください。');
+        got = await call('checkGraduatePhotoPick', s.id);
+      } while (!got.ready);
+      const items = got.items.filter(m => m.photo), files = [];
+      for (const m of items) {
+        if (!alive()) return;
+        show('写真を受け取っています…（' + (files.length + 1) + '/' + items.length + '枚）');
+        const f = await call('fetchGraduatePhoto', s.id, m.id);
+        files.push(new File([Uint8Array.from(atob(f.data), c => c.charCodeAt(0))], f.name, { type: f.type }));
+      }
+      if (!alive()) return;
+      stopPick();
+      await addPhotos(cid, files, undefined, items.length < got.items.length ? '動画は入れられないので、写真だけを入れました。' : '');
+    } catch (e) {
+      if (tab && !me.link) tab.close();
+      if (pick === me) stopPick(errText(e));
+    }
+  }
   function pickPhotos(cid, at) {
     const input = $('file');
     input.multiple = at === undefined;
@@ -623,6 +698,10 @@
     add.disabled = list.length >= PHOTO_MAX;
     add.addEventListener('click', () => pickPhotos(cid));
     line.appendChild(add);
+    const google = el('button', 'Googleフォトから選ぶ');
+    google.disabled = list.length >= PHOTO_MAX || !!(pick && pick.cid === cid);
+    google.addEventListener('click', () => pickFromGoogle(cid));
+    line.appendChild(google);
     box.appendChild(line);
     const drop = el('div', null, 'drop');
     if (!list.length) drop.appendChild(el('span', 'ここに写真をドラッグして入れることもできます（1枚目がメイン）。写真なしでも印刷できます。'));
@@ -640,6 +719,18 @@
     drop.addEventListener('dragleave', () => drop.classList.remove('over'));
     drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files.length) addPhotos(cid, e.dataTransfer.files); });
     box.appendChild(drop);
+    if (pick && pick.cid === cid) {
+      const wait = el('div', pick.text + ' ', 'msg');
+      if (pick.link) {
+        const a = el('a', pick.linkText);
+        a.href = pick.link; a.target = '_blank'; a.rel = 'noopener';
+        wait.appendChild(a);
+      }
+      const stop = el('button', 'やめる', 'stop');
+      stop.addEventListener('click', () => stopPick());
+      wait.appendChild(stop);
+      box.appendChild(wait);
+    }
     if (message) box.appendChild(el('div', message, 'msg errors'));
     return box;
   }
@@ -703,7 +794,7 @@
       over.length ? ['紙面に入りきらない園児がいます。メッセージやタイトルを短くしてください: ' + over.slice(0, 5).map(s => label(s.child)).join('、') + (over.length > 5 ? ' ほか' : ''), 'errors'] : null,
       notes.length ? ['確認してください（このまま印刷もできます）\n' + notes.slice(0, 5).join('\n') + (notes.length > 5 ? '\nほか ' + (notes.length - 5) + '名' : ''), 'warnings'] : null,
       fontsOk ? null : ['紙面用の書体を読み込めなかったため、パソコンの書体で表示しています。', 'warnings'],
-      ['写真はこの画面の中だけで使い、どこにも保存・送信しません。画面を閉じると消えるので、印刷まで続けて行ってください。\n1人につき表面・裏面の2ページです。印刷画面で「両面印刷」を選び、「長辺を綴じる」にしてください（用紙は A4、余白と倍率は既定のまま）。', ''],
+      ['写真はこの画面の中だけで使い、シートやドライブには保存しません。画面を閉じると消えるので、印刷まで続けて行ってください。\n1人につき表面・裏面の2ページです。印刷画面で「両面印刷」を選び、「長辺を綴じる」にしてください（用紙は A4、余白と倍率は既定のまま）。', ''],
     ]);
     $('printBtn').disabled = over.length > 0;
   }
@@ -756,7 +847,7 @@
     refresh();
     renderPages();
   });
-  $('backBtn').addEventListener('click', () => { clearTimeout(timer); $('pages').textContent = ''; step = 'list'; renderList(); showMsgs([listNote()]); });
+  $('backBtn').addEventListener('click', () => { stopPick(); clearTimeout(timer); $('pages').textContent = ''; step = 'list'; renderList(); showMsgs([listNote()]); });
   Object.keys(FIELDS).forEach(k => $(FIELDS[k]).addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(renderPages, 250); }));
   $('printBtn').addEventListener('click', async () => {
     if (timer) renderPages(); // 入力した直後でも、最後の文字まで紙面に入れてから印刷する
