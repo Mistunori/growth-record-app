@@ -31,6 +31,8 @@ function onOpen() {
     .addItem('入力シートのA〜C列を保護', 'protectInputKeyColumns')
     .addSeparator()
     .addItem('整合性チェック', 'runIntegrityCheck')
+    .addItem('身長・体重チェック', 'runMeasureCheck')
+    .addItem('身長・体重チェック（全期間）', 'runMeasureCheckAll')
     .addItem('管理者チェック（自分の権限を確認）', 'checkAdminStatus')
     .addToUi();
 

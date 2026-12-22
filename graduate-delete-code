@@ -6,7 +6,7 @@
  * - 削除できるのは、園児マスターの「在園／卒園」が「卒園」の園児だけ（空欄や在園はサーバー側でも拒否する）。
  * - 削除は行ごと（deleteRows）。園児マスターの QRコード列・AutoCrat 列のセルには書き込まない。ほかの園児の行はそのまま。
  * - 進め方: 削除ログに「処理中」と child_id を記録 → 残る兄弟の後始末（family_id・sibling_*）→ 縦持ちログ → 入力シート
- *   → 所属_年度 → 新入園_登録 → 兄弟スナップショット → 園児マスター（最後）→ 削除ログを「完了」に。
+ *   → 所属_年度 → 新入園_登録 → 兄弟スナップショット → 身長・体重チェックの結果と控え → 園児マスター（最後）→ 削除ログを「完了」に。
  *   どこで止まっても、画面を開き直すと同じ園児の続きから再開できる（すでに消えた行は飛ばすだけ）。
  * - 削除した child_id は新入園の採番で再利用しない（CHILD_ID_SEQ と削除ログを enroll-code が見る）。
  * - 自動では消せないもの: AutoCrat の PDF、スプレッドシートのコピー、変更履歴、対象外のシート（控えなど）。画面で案内する。
@@ -185,6 +185,8 @@ function gradDeleteSpecs_() {
   add('belongs', SHEET_BELONGS, 'child_id');
   add('enroll', SHEET_ENROLL, '登録した child_id');
   add('snapshot', SHEET_SIBLING_SNAPSHOT, 'child_id');
+  add('measureReport', SHEET_MEASURE_REPORT, 'child_id');
+  add('measureConfirmed', SHEET_MEASURE_CONFIRMED, 'child_id');
   return specs;
 }
 

@@ -323,7 +323,7 @@ function rebuildLogFromInput() {
     SpreadsheetApp.flush();
 
     PropertiesService.getScriptProperties().setProperty(LOG_UPDATED_AT_PROP, new Date().toISOString());
-    return { ok: true };
+    return { ok: true, scanRows: scan.rows };
   });
 
   const ui = SpreadsheetApp.getUi();
@@ -333,7 +333,9 @@ function rebuildLogFromInput() {
       ui.ButtonSet.OK);
     return;
   }
-  ui.alert('縦持ちログを更新しました。');
+  // 身長・体重の気になる値の件数（読み取りだけ。失敗してもログの更新には影響しない）
+  const notice = typeof measureCheckNotice_ === 'function' ? measureCheckNotice_(result.scanRows) : '';
+  ui.alert('縦持ちログを更新しました。' + notice);
 }
 
 /************ 入力シートの判定と読み取り ************/

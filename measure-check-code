@@ -1,0 +1,385 @@
+/**
+ * measure-check-code.gs
+ * 身長・体重の入力ミスのチェック（📋 管理 → 身長・体重チェック）
+ *
+ * - 入力シートの数値は一切直さない。疑わしい値を「身長・体重チェック結果」シートに出し、人が確認する。
+ * - 縦持ちログの更新は止めない。更新のあとに件数だけを知らせる（measureCheckNotice_）。
+ * - 公開関数（末尾 _ なし）はすべて冒頭で requireAdmin_() を通す。保護者画面には何も出さない。
+ * - 初回は全期間、2回目からは今年度を対象にする。ただし、前回の一覧に残っている過去の値は、直すか確認済みにするまで出し続ける。
+ * - 「確認済み」にした値は、値・比べた前回値・理由の種類のどれかが変わらない限り、次回から出さない。
+ */
+
+/************ 基準値（ここを直せば判定が変わる） ************/
+const MEASURE_RULES = {
+  // エラー: ありえない範囲（この範囲の外は、ほぼ入力ミス）
+  range: { h: [35, 140], w: [1.5, 40] },
+  // 要確認: 身長が前回よりこの値以上縮んだ（cm）
+  heightDrop: 1.0,
+  // 要確認: 1か月あたりの急な変化。満1歳以上の1か月分の基準で、間隔と月齢による上乗せは measureRiseLimit_ を参照
+  rise: { h: 2.0, w: 2.0 },
+  // 要確認: 体重が前回よりこの値以上減った（kg、間隔によらず一定）
+  weightDrop: 2.0,
+  // この月齢より前に測った値からの変化には、標準的な伸びをまるごと上乗せする（乳児は1か月に2cm以上伸びることがあるため）
+  infantMonths: 12,
+  // 発育曲線の範囲外や、生年月日・性別が無いときに使う、1か月あたりの標準的な伸び（cm、kg）
+  fallbackGrowth: { h: 0.6, w: 0.2 },
+  // 要確認: 中央値から帯の端（3%・97%）までの幅の、何倍を超えたら知らせるか（1 = 帯の端）
+  bandFactor: 1.5,
+};
+
+/************ 設定 ************/
+const SHEET_MEASURE_REPORT = '身長・体重チェック結果';
+const SHEET_MEASURE_CONFIRMED = '身長・体重_確認済み';
+const MEASURE_REPORT_HEADERS = ['確認済み', '区分', '年月', '氏名', 'クラス', '項目', '値', '前回', '理由', '入力場所', 'child_id', '照合キー'];
+const MEASURE_CONFIRMED_HEADERS = ['child_id', '年月', '項目', '値', '確認した日', '照合キー'];
+const MEASURE_FULL_DONE_PROP = 'MEASURE_CHECK_FULL_DONE_AT'; // 全期間のチェックを終えた日時。空なら次は全期間
+const MEASURE_LABEL = { h: '身長', w: '体重' };
+const MEASURE_UNIT = { h: 'cm', w: 'kg' };
+const MEASURE_ERROR = 'エラー';
+const MEASURE_WARN = '要確認';
+
+/************ メニュー ************/
+/** 初回は全期間、2回目からは今年度 */
+function runMeasureCheck() {
+  requireAdmin_();
+  showMeasureResult_(withDocumentLock_(() => writeMeasureReport_(false)));
+}
+
+/** 過去の全期間をもう一度見る（基準値を変えたときなど） */
+function runMeasureCheckAll() {
+  requireAdmin_();
+  showMeasureResult_(withDocumentLock_(() => writeMeasureReport_(true)));
+}
+
+function showMeasureResult_(r) {
+  const ui = SpreadsheetApp.getUi();
+  const lines = [`対象: ${r.all ? '全期間' : r.fy + '年度（前回の一覧に残っている過去の値を含む）'}`];
+  if (r.newlyConfirmed) lines.push(`確認済みにした値: ${r.newlyConfirmed} 件（値が変わらない限り、もう出ません）`);
+  if (r.issues.length === 0) {
+    lines.push('', '気になる値は見つかりませんでした。');
+  } else {
+    lines.push('', measureCountText_(r.issues), '', `「${SHEET_MEASURE_REPORT}」シートに一覧があります。`,
+      '・間違いは、入力シートの値を直してください。', '・正しい値は、「確認済み」にチェックを入れると次回から出ません。');
+  }
+  if (r.noReference) lines.push('', `生年月日か性別が読めないため、標準と比べられない園児: ${r.noReference} 名`);
+  ui.alert('身長・体重チェック', lines.join('\n'), ui.ButtonSet.OK);
+}
+
+function measureCountText_(issues) {
+  const errors = issues.filter(x => x.level === MEASURE_ERROR).length;
+  return `エラー（ほぼ入力ミス）: ${errors} 件、要確認: ${issues.length - errors} 件`;
+}
+
+/**
+ * 縦持ちログ更新のあとに出す1文。何も書き込まない。気になる値が無ければ空文字。
+ * ここで失敗しても、ログの更新は終わっているので例外は投げない。
+ */
+function measureCheckNotice_(scanRows) {
+  try {
+    const r = collectMeasureReport_(false, scanRows);
+    if (r.issues.length === 0) return '';
+    return `\n\n身長・体重に確認したい値があります。\n${measureCountText_(r.issues)}\n「📋 管理 → 身長・体重チェック」で一覧を見られます。`;
+  } catch (e) {
+    return `\n\n身長・体重チェックは実行できませんでした（${e.message}）。ログの更新は終わっています。`;
+  }
+}
+
+/************ 一覧の作成 ************/
+/** 今回出す値を集める（読み取り専用）。確認済みの値は除く */
+function collectMeasureReport_(forceAll, scanRows) {
+  const firstTime = !PropertiesService.getScriptProperties().getProperty(MEASURE_FULL_DONE_PROP);
+  const all = !!forceAll || firstTime;
+  const rows = scanRows || scanInputSheets_(getInputSheets_()).rows;
+  const previous = readMeasureReport_();
+  const confirmed = readMeasureConfirmedKeys_();
+  previous.forEach(p => { if (p.checked) confirmed.add(p.key); });
+  const carried = new Set(previous.map(p => measureCellKey_(p.key)));
+
+  const now = new Date();
+  const thisMonth = Utilities.formatDate(now, getSS_().getSpreadsheetTimeZone(), 'yyyy-MM').slice(0, 7);
+  const [y, mo] = thisMonth.split('-').map(Number);
+  const fy = mo >= 4 ? y : y - 1;
+  const from = `${fy}-04`;
+
+  const children = readMeasureChildren_();
+  const noReference = new Set();
+  const issues = [];
+  rows.forEach(row => {
+    const child = children.get(row.cid) || {};
+    if (!child.birthday || !child.gender) noReference.add(row.cid);
+    checkMeasureRow_(row, child, thisMonth).forEach(x => {
+      // 読めない値は、確認済みにしてもグラフに出ないままなので、直すまで出し続ける
+      if (x.canConfirm && confirmed.has(x.key)) return;
+      if (all || x.ym >= from || carried.has(measureCellKey_(x.key))) issues.push(x);
+    });
+  });
+  const rank = x => (x.level === MEASURE_ERROR ? 0 : 1);
+  issues.sort((a, b) => rank(a) - rank(b) || b.ym.localeCompare(a.ym)); // 同じ年月の中は入力シートの順のまま
+  return { all, fy, issues, previous, noReference: noReference.size };
+}
+
+/** 園児マスターから child_id → { name, cls, birthday: 'yyyy-MM-dd', gender: 'male' | 'female' } */
+function readMeasureChildren_() {
+  const m = readMasterRows_();
+  const gi = m.header.indexOf('gender');
+  const map = new Map();
+  m.rows.forEach(r => {
+    if (map.has(r.cid)) return;
+    const b = birthdaySortKey_(r.birthday); // yyyymmdd。読めない日付は null
+    const g = gi === -1 ? '' : String(m.values[r.rowNum - 1][gi]).trim();
+    map.set(r.cid, {
+      name: normalizeName_(r.name),
+      cls: r.cls,
+      birthday: b ? `${Math.floor(b / 10000)}-${String(Math.floor(b / 100) % 100).padStart(2, '0')}-${String(b % 100).padStart(2, '0')}` : null,
+      gender: g === '男' ? 'male' : g === '女' ? 'female' : null,
+    });
+  });
+  return map;
+}
+
+/************ 判定 ************/
+/**
+ * 1人分の行を月順に見て、気になるセルを返す。1セルにつき1件にまとめ、理由は並べて書く。
+ * 前回値には「前回の月」ではなく、その項目で最後に入力された値を使う（エラーの値は飛ばす）。
+ */
+function checkMeasureRow_(row, child, thisMonth) {
+  const out = [];
+  const last = { h: null, w: null };
+  row.months.slice().sort((a, b) => a.ym.localeCompare(b.ym)).forEach(m => {
+    const cells = {
+      h: parseMeasure_(row.values[m.hCol]),
+      w: parseMeasure_(row.values[m.wCol]),
+    };
+    if (cells.h.blank && cells.w.blank) return;
+    if (cells.h.value === 0 && cells.w.value === 0) return; // 両方 0 は、縦持ちログでも未入力として扱う
+    const age = child.birthday ? calcMonthAge_(child.birthday, m.ym) : null;
+    const inRange = (v, k) => v >= MEASURE_RULES.range[k][0] && v <= MEASURE_RULES.range[k][1];
+    const swapped = cells.h.value != null && cells.w.value != null
+      && !inRange(cells.h.value, 'h') && !inRange(cells.w.value, 'w')
+      && inRange(cells.w.value, 'h') && inRange(cells.h.value, 'w');
+
+    ['h', 'w'].forEach(k => {
+      const c = cells[k];
+      const other = k === 'h' ? 'w' : 'h';
+      const found = []; // { code, text, prev }
+      let level = MEASURE_WARN;
+      let canConfirm = true;
+      const prev = last[k];
+      if (c.blank) {
+        found.push({ code: 'missing', text: `${MEASURE_LABEL[other]}だけ入力されています` });
+      } else if (c.value == null) {
+        level = MEASURE_ERROR;
+        canConfirm = false;
+        found.push({ code: 'unreadable', text: '数字として読めないため、グラフに出ません' + (c.hint ? `（「${c.hint}」の誤りではありませんか）` : '') });
+      } else if (!inRange(c.value, k)) {
+        level = MEASURE_ERROR;
+        found.push(swapped
+          ? { code: 'swap', text: '身長と体重が入れ違っているようです' }
+          : { code: 'range', text: `ありえない値です${measureDecimalHint_(c.value, k, child, age)}` });
+      } else {
+        if (prev) found.push(...checkMeasureChange_(k, prev, { ym: m.ym, value: c.value }, child));
+        // 前回も同じ側に外れていた園児は、体格とみて毎月は出さない（最初の1回だけ。急な変化は上の判定で見つかる）
+        const band = checkMeasureBand_(k, c.value, child, age);
+        found.push(...band.filter(b => !prev || prev.side !== b.code));
+        last[k] = { ym: m.ym, value: c.value, side: band.length ? band[0].code : '' };
+      }
+      if (m.ym > thisMonth && !c.blank) found.push({ code: 'future', text: 'まだ来ていない月に入力されています' });
+      if (!found.length) return;
+
+      const usesPrev = found.some(f => f.usesPrev);
+      // 片方だけの入力は、入っている側の値が変わったらもう一度出す
+      const shown = c.blank ? '' : c.text;
+      const signature = [found.map(f => f.code).join('+'), c.blank ? cells[other].text : c.text, usesPrev ? `${prev.ym}:${prev.value}` : ''];
+      out.push({
+        key: [row.cid, m.ym, k, ...signature].join('|'),
+        level, canConfirm,
+        ym: m.ym, metric: k, value: shown,
+        prev: prev ? `${prev.value}（${prev.ym}）` : '',
+        reason: found.map(f => f.text).join('／'),
+        cid: row.cid,
+        name: child.name || normalizeName_(row.name),
+        cls: child.cls || String(row.cls == null ? '' : row.cls).trim(),
+        sheet: row.sheet,
+        cell: columnLetter_(k === 'h' ? m.hCol : m.wCol) + row.rowNum,
+      });
+    });
+  });
+  return out;
+}
+
+/** セルの値を読む。{ blank } / { value, text } / 読めないとき { value: null, text, hint } */
+function parseMeasure_(v) {
+  if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return { blank: true };
+  // 日付は Number() で巨大な数になるため、数字とは扱わない
+  if (v instanceof Date) return { value: null, text: '（日付になっています）' };
+  const text = String(v).trim();
+  const n = toNumberOrNull_(v);
+  if (n !== null) return { value: n, text };
+  const half = text
+    .replace(/[０-９．]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/[,，、。]/g, '.')
+    .replace(/\s|cm|kg|㎝|㎏|ｃｍ|ｋｇ/gi, '');
+  return { value: null, text, hint: /^\d+(\.\d+)?$/.test(half) ? half : null };
+}
+
+/** 小数点の位置を直すと標準の範囲に入るなら、その値を案内する */
+function measureDecimalHint_(value, k, child, age) {
+  const ref = child.gender && age != null ? lookupPercentile_(child.gender, k === 'h' ? 'height' : 'weight', age) : null;
+  const [lo, hi] = ref ? measureBand_(ref) : MEASURE_RULES.range[k];
+  const fit = [value / 10, value * 10, value / 100].map(round1_).find(x => x >= lo && x <= hi);
+  return fit === undefined ? '' : `（小数点の誤りなら ${fit}${MEASURE_UNIT[k]}）`;
+}
+
+/** 前回からの変化。prev・cur は { ym, value } */
+function checkMeasureChange_(k, prev, cur, child) {
+  const diff = round1_(cur.value - prev.value);
+  const months = monthsBetween_(prev.ym, cur.ym);
+  const unit = MEASURE_UNIT[k];
+  const span = `${months}か月で`;
+  if (k === 'h' && diff <= -MEASURE_RULES.heightDrop) return [{ code: 'drop', usesPrev: true, text: `前回より ${-diff}${unit} 縮んでいます` }];
+  if (k === 'w' && diff <= -MEASURE_RULES.weightDrop) return [{ code: 'drop', usesPrev: true, text: `${span} ${-diff}${unit} 減っています` }];
+  const limit = measureRiseLimit_(k, prev.ym, cur.ym, child);
+  if (diff >= limit) return [{ code: 'rise', usesPrev: true, text: `${span} ${diff}${unit} 増えています（目安は ${limit}${unit} 未満）` }];
+  return [];
+}
+
+/**
+ * 増え方の上限。
+ *   満1歳以上: 基準（1か月分）＋ 2か月目以降の標準的な伸び
+ *   満1歳未満: 基準 ＋ 前回からの標準的な伸び（全部の月）
+ * 標準的な伸びは、発育曲線の中央値（50%）の差。
+ */
+function measureRiseLimit_(k, fromYm, toYm, child) {
+  const months = monthsBetween_(fromYm, toYm);
+  const metric = k === 'h' ? 'height' : 'weight';
+  const age = child.birthday ? calcMonthAge_(child.birthday, fromYm) : null;
+  const infant = age != null && age < MEASURE_RULES.infantMonths;
+  const skip = infant ? 0 : 1;
+  let growth = (months - skip) * MEASURE_RULES.fallbackGrowth[k];
+  if (child.gender && age != null) {
+    const a = lookupPercentile_(child.gender, metric, age + skip);
+    const b = lookupPercentile_(child.gender, metric, age + months);
+    if (a && b) growth = b.p50 - a.p50;
+  }
+  return round1_(MEASURE_RULES.rise[k] + Math.max(0, growth));
+}
+
+/** 発育曲線の帯から大きく外れているか */
+function checkMeasureBand_(k, value, child, age) {
+  if (!child.gender || age == null) return [];
+  const ref = lookupPercentile_(child.gender, k === 'h' ? 'height' : 'weight', age);
+  if (!ref) return [];
+  const [lo, hi] = measureBand_(ref);
+  if (value >= lo && value <= hi) return [];
+  return [{ code: value < lo ? 'low' : 'high',
+    text: `月齢の標準（${ref.p3}〜${ref.p97}${MEASURE_UNIT[k]}）より大きく${value < lo ? '下' : '上'}です。値と生年月日を確認してください` }];
+}
+
+function measureBand_(ref) {
+  const f = MEASURE_RULES.bandFactor;
+  return [round1_(ref.p50 - (ref.p50 - ref.p3) * f), round1_(ref.p50 + (ref.p97 - ref.p50) * f)];
+}
+
+function monthsBetween_(fromYm, toYm) { return calcMonthAge_(fromYm, toYm); }
+function round1_(n) { return Math.round(n * 10) / 10; }
+function columnLetter_(index) {
+  let s = '';
+  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+  return s;
+}
+
+/************ シートの読み書き ************/
+/** 照合キー（child_id|年月|項目|理由の種類|値|前回）のうち、どのセルかを表す部分 */
+function measureCellKey_(key) { return String(key).split('|').slice(0, 3).join('|'); }
+
+/** 前回の結果シートの行。並べ替えや列の移動がされていても、見出しで読む */
+function readMeasureReport_() {
+  const sh = getSS_().getSheetByName(SHEET_MEASURE_REPORT);
+  if (!sh || sh.getLastRow() < 2) return [];
+  const v = sh.getDataRange().getValues();
+  const head = v[0].map(x => String(x).trim());
+  const ki = head.indexOf('照合キー'), ci = head.indexOf('確認済み');
+  if (ki === -1 || ci === -1) return [];
+  const col = name => head.indexOf(name);
+  return v.slice(1).filter(r => String(r[ki]).trim() !== '').map(r => ({
+    key: String(r[ki]),
+    checked: r[ci] === true || String(r[ci]).trim() === '確認済み',
+    cid: String(r[col('child_id')]), ym: String(r[col('年月')]), metric: String(r[col('項目')]), value: String(r[col('値')]),
+  }));
+}
+
+function readMeasureConfirmedKeys_() {
+  const sh = getSS_().getSheetByName(SHEET_MEASURE_CONFIRMED);
+  if (!sh || sh.getLastRow() < 2) return new Set();
+  const i = MEASURE_CONFIRMED_HEADERS.indexOf('照合キー') + 1;
+  return new Set(sh.getRange(2, i, sh.getLastRow() - 1, 1).getValues().map(([k]) => String(k)).filter(Boolean));
+}
+
+/** チェックして結果シートを書き直す。ロック内で呼ぶこと */
+function writeMeasureReport_(forceAll) {
+  const r = collectMeasureReport_(forceAll);
+  // 結果シートを消す前に、付けられたチェックを控えに移す（途中で止まってもチェックは失われない）
+  const newlyConfirmed = saveMeasureConfirmed_(r.previous.filter(p => p.checked));
+
+  const ss = getSS_();
+  let sh = ss.getSheetByName(SHEET_MEASURE_REPORT);
+  if (!sh) sh = ss.insertSheet(SHEET_MEASURE_REPORT);
+  const filter = sh.getFilter();
+  if (filter) filter.remove(); // 絞り込みが残っていると、新しい結果の行が隠れる
+  const width = MEASURE_REPORT_HEADERS.length;
+  sh.clear(); // チェック結果専用シートのみ
+  sh.getRange(1, 1, sh.getMaxRows(), 1).clearDataValidations();
+  const lack = r.issues.length + 1 - sh.getMaxRows();
+  if (lack > 0) sh.insertRowsAfter(sh.getMaxRows(), lack);
+
+  sh.getRange(1, 1, 1, width).setValues([MEASURE_REPORT_HEADERS]).setFontWeight('bold');
+  sh.setFrozenRows(1);
+  const n = r.issues.length;
+  if (n > 0) {
+    // 年月や値が日付・数式に化けないよう、確認済みと入力場所のほかは文字として書く
+    sh.getRange(2, 2, n, 8).setNumberFormat('@');
+    sh.getRange(2, 11, n, 2).setNumberFormat('@');
+    const gid = new Map();
+    const link = x => {
+      if (!gid.has(x.sheet)) gid.set(x.sheet, ss.getSheetByName(x.sheet).getSheetId());
+      return `=HYPERLINK("#gid=${gid.get(x.sheet)}&range=${x.cell}","${x.sheet.replace(/"/g, '""')} ${x.cell}")`;
+    };
+    sh.getRange(2, 1, n, width).setValues(r.issues.map(x => [
+      x.canConfirm ? false : '', x.level, x.ym, x.name, x.cls, MEASURE_LABEL[x.metric], x.value, x.prev, x.reason, link(x), x.cid, x.key,
+    ]));
+    // 読めない値にはチェック欄を付けない（直さないとグラフに出ないため）。続いている行はまとめて付ける
+    for (let i = 0; i < n;) {
+      let j = i;
+      while (j < n && r.issues[j].canConfirm === r.issues[i].canConfirm) j++;
+      if (r.issues[i].canConfirm) sh.getRange(i + 2, 1, j - i, 1).insertCheckboxes();
+      i = j;
+    }
+  }
+  sh.setColumnWidth(9, 420);
+  sh.setColumnWidth(10, 200);
+  sh.hideColumns(width);
+  SpreadsheetApp.flush();
+  if (r.all) PropertiesService.getScriptProperties().setProperty(MEASURE_FULL_DONE_PROP, new Date().toISOString());
+  return Object.assign(r, { newlyConfirmed });
+}
+
+/** 確認済みの値を控えのシート（非表示）に足す。足した件数を返す。取り消すときは、控えの行を消す */
+function saveMeasureConfirmed_(checked) {
+  const known = readMeasureConfirmedKeys_();
+  const add = checked.filter(p => !known.has(p.key) && known.add(p.key));
+  if (!add.length) return 0;
+  const ss = getSS_();
+  const width = MEASURE_CONFIRMED_HEADERS.length;
+  let sh = ss.getSheetByName(SHEET_MEASURE_CONFIRMED);
+  if (!sh) { sh = ss.insertSheet(SHEET_MEASURE_CONFIRMED); sh.hideSheet(); }
+  if (sh.getLastRow() < 1) { sh.getRange(1, 1, 1, width).setValues([MEASURE_CONFIRMED_HEADERS]); sh.setFrozenRows(1); }
+  const first = sh.getLastRow() + 1;
+  const lack = first + add.length - 1 - sh.getMaxRows();
+  if (lack > 0) sh.insertRowsAfter(sh.getMaxRows(), lack);
+  const at = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+  const range = sh.getRange(first, 1, add.length, width);
+  range.setNumberFormat('@');
+  range.setValues(add.map(p => [p.cid, p.ym, p.metric, p.value, at, p.key]));
+  SpreadsheetApp.flush();
+  return add.length;
+}
