@@ -597,6 +597,11 @@ function getChildData_(token, targetFy) {
     if (latestIdx > 0) prev = allMeasured[latestIdx - 1];
   }
 
+  // 年度表示の表で、4月の「差」の比較相手にする前年度3月の記録（無ければ null）
+  // prev は「最新」カード用（最新の測定月の1つ前）なので、表には使わない
+  const prevMarch = (selectedFy === 'all' || selectedFy == null) ? null
+    : (seriesAll.find(r => r.ym === `${selectedFy}-03`) || null);
+
   // ★改善：!= null 判定により、値が 0 の場合でも正しく計算されるように修正
   const diff = {
     dh: (latest?.h != null && prev?.h != null) ? +(latest.h - prev.h).toFixed(1) : null,
@@ -613,6 +618,7 @@ function getChildData_(token, targetFy) {
     series: series,
     latest: latest,
     prev: prev,
+    prevMarch: prevMarch,
     diff: diff,
     updatedAt: updatedAt,
     fyList: fyList,

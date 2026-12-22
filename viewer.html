@@ -226,7 +226,7 @@
       <div class="kpi"><div class="label">最新 体重</div><div class="val">${fmt(latest.w)} kg</div><div>${fmtDiff(diff.dw, 'kg')}</div></div>
     `;
     
-    renderTable(data.series || [], data.isAllMode ? null : (data.prev || null), data.isAllMode || false, data.hasBirthday || false);
+    renderTable(data.series || [], data.prevMarch || null, data.isAllMode || false, data.hasBirthday || false);
 
     const noteEl = document.getElementById('growthCurveNote');
     const hasRefData = (data.series || []).some(r => r.p3_h != null || r.p3_w != null);
@@ -271,7 +271,7 @@
     if(bool) el.classList.add('active'); else el.classList.remove('active');
   }
 
-  function renderTable(series, prevEntry, isAllMode, hasBirthday){
+  function renderTable(series, prevMarch, isAllMode, hasBirthday){
     var tableEl = document.getElementById('table');
 
     // 全期間モードでは実測データのみ表示
@@ -284,7 +284,9 @@
     var headerLabel = isAllMode ? '月齢' : '月';
     var html = '<table><thead><tr><th>' + headerLabel + '</th><th>身長</th><th>差</th><th>体重</th><th>差</th></tr></thead><tbody>';
     displaySeries.forEach(function(cur, i) {
-      var prev = i > 0 ? displaySeries[i-1] : prevEntry;
+      // 年度表示の4月（先頭行）は前年度の3月と比べる。先頭行が4月以外なら比較相手なし
+      var isFirstApril = !isAllMode && i === 0 && /-04$/.test(cur.ym || '');
+      var prev = i > 0 ? displaySeries[i-1] : (isFirstApril ? prevMarch : null);
       var dh = (prev && cur.h != null && prev.h != null) ? cur.h - prev.h : null;
       var dw = (prev && cur.w != null && prev.w != null) ? cur.w - prev.w : null;
       var fmtD = function(n) {
