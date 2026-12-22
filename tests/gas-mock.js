@@ -4,7 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const ROOT = path.join(__dirname, '..');
-const FILES = ['main-code', 'add-column-code', 'family-code', 'enroll-code', 'graduate-delete-code'];
+const FILES = ['main-code', 'add-column-code', 'family-code', 'enroll-code', 'graduate-delete-code', 'measure-check-code'];
 const SRC = FILES.map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
 
 function makeSheet(name, grid, log) {
@@ -22,6 +22,11 @@ function makeSheet(name, grid, log) {
     setFrozenRows() {},
     getFrozenRows: () => 1,
     deleteRows(r, n) { if (sh.failDelete) throw new Error('boom'); grid.splice(r - 1, n); log.push([name, 'deleteRows', r, n]); },
+    getSheetId: () => name,
+    getFilter: () => null,
+    hideColumns() {},
+    setColumnWidth() {},
+    clear() { grid.length = 0; sh.checkboxes = []; log.push([name, 'clear']); },
     hideSheet() { sh.hidden = true; },
     clearContents() { grid.length = 0; log.push([name, 'clearContents']); },
     getDataRange() { return sh.getRange(1, 1, Math.max(1, sh.getLastRow()), Math.max(1, sh.getLastColumn())); },
@@ -29,9 +34,11 @@ function makeSheet(name, grid, log) {
       if (typeof r === 'string') {
         return { protect: () => { const p = makeProtection('RANGE', log, name + '!' + r); protections.push(p); p._list = protections; return p; } };
       }
-      return {
+      const range = {
+        clearDataValidations() {}, setFontWeight() { return range; },
+        insertCheckboxes: () => { sh.checkboxes = (sh.checkboxes || []).concat([[r, nr]]); },
         getValues: () => { const o = []; for (let i = 0; i < nr; i++) { const row = []; for (let j = 0; j < nc; j++) row.push(((grid[r - 1 + i] || [])[c - 1 + j]) ?? ''); o.push(row); } return o; },
-        setValues: v => v.forEach((row, i) => row.forEach((x, j) => { grid[r - 1 + i] = grid[r - 1 + i] || []; grid[r - 1 + i][c - 1 + j] = x; log.push([name, r + i, c + j, x]); })),
+        setValues: v => { v.forEach((row, i) => row.forEach((x, j) => { grid[r - 1 + i] = grid[r - 1 + i] || []; grid[r - 1 + i][c - 1 + j] = x; log.push([name, r + i, c + j, x]); })); return range; },
         setValue: x => { grid[r - 1] = grid[r - 1] || []; grid[r - 1][c - 1] = x; log.push([name, r, c, x]); },
         setNumberFormat: f => { formats.push([r, c, nr, nc, f]); }, copyTo() {},
         createTextFinder: q => ({ matchEntireCell() { return this; }, findNext() {
@@ -40,6 +47,7 @@ function makeSheet(name, grid, log) {
         } }),
         clearContent: () => { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) if (grid[r - 1 + i]) grid[r - 1 + i][c - 1 + j] = ''; },
       };
+      return range;
     },
     getProtections: type => protections.filter(p => p.type === type),
     protect: () => { const p = makeProtection('SHEET', log, name); protections.push(p); p._list = protections; return p; },
