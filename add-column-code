@@ -10,11 +10,6 @@
 function onOpen() {
   const ui = SpreadsheetApp.getUi();
 
-  ui.createMenu('成長記録')
-    .addItem('① トークン発行＆URL作成', 'ensureTokensAndUrls')
-    .addItem('② 入力→縦持ちログ更新', 'rebuildLogFromInput')
-    .addToUi();
-
   ui.createMenu('★年度更新管理')
     .addItem('各クラスに翌年度の列を追加', 'addNewFiscalYearColumns')
     .addItem('クラス替え・進級', 'openClassChangeDialog')
@@ -44,6 +39,8 @@ function onOpen() {
     .addToUi();
 
   ui.createMenu('🎓 卒園児')
+    .addItem('卒園児の成長記録を印刷（A4）', 'openGraduatePrintDialog')
+    .addSeparator()
     .addItem('卒園児の記録を削除', 'openGraduateDeleteDialog')
     .addToUi();
 

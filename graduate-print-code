@@ -1,0 +1,186 @@
+/**
+ * graduate-print-code.gs
+ * 卒園児向けの成長記録を A4縦・両面（1人＝表裏の2ページ）で印刷する画面（モーダル graduate-print-dialog で選択 → 紙面の確認・編集 → 印刷）
+ *
+ * - 読み取りだけ。シートにもスクリプトプロパティにも書き込まない。
+ * - 公開関数（末尾 _ なし）はすべて冒頭で requireAdmin_() を通す。画面には token・parent_url・QRコードURL を送らない。
+ * - 表面は写真・プロフィール・メッセージ、裏面は成長曲線と年度別の節目。写真は画面の中だけで扱い、サーバーには送らない。年度のクラス名は「所属_年度」から読む。
+ * - 数値は保護者画面と同じ「ログ_縦持ち」から読む。入力シートを直したあとは、先に「📋 管理 → 縦持ちログ更新」が必要。
+ * - 発育曲線は保護者画面と同じ GROWTH_REF・lookupPercentile_・calcMonthAge_（main-code）を使う。
+ * - 卒園処理の前でも印刷できるよう、「卒園」だけでなく在園児も選べる。
+ */
+
+/************ 設定（画面の初期値） ************/
+const GRAD_PRINT_TITLE = '成長の記録';
+const GRAD_PRINT_NURSERY = 'リトルガーデンしいのみ';
+const GRAD_PRINT_MESSAGE = [
+  'ご卒園おめでとうございます',
+  'たくさんの経験と笑顔を重ねて、心も体もこんなに大きくたくましく育ちました。',
+  'これからの新しい毎日でも、自分らしくのびのびと大きくなっていくことを、職員一同心より応援しています。',
+].join('\n');
+const GRAD_PRINT_REF_MAX_AGE = 78;       // 発育曲線の基準データがある最後の月齢（6歳6か月）
+
+/************ 画面 ************/
+function openGraduatePrintDialog() {
+  requireAdmin_();
+  const html = HtmlService.createTemplateFromFile('graduate-print-dialog').evaluate().setWidth(900).setHeight(720);
+  SpreadsheetApp.getUi().showModalDialog(html, '卒園児の成長記録を印刷（A4）');
+}
+
+/** 選択画面に出す園児の一覧（在園・卒園とも）と、編集欄の初期値 */
+function getGraduatePrintData() {
+  requireAdmin_();
+  const tz = getSS_().getSpreadsheetTimeZone();
+  const [y, mo] = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd').split('-').map(Number);
+  const iso = PropertiesService.getScriptProperties().getProperty(LOG_UPDATED_AT_PROP);
+  const months = new Map();
+  readGradPrintLog_().forEach((records, cid) => months.set(cid, records.length));
+  return {
+    defaults: { title: GRAD_PRINT_TITLE, nursery: GRAD_PRINT_NURSERY, issued: `${y}年${mo}月`, message: GRAD_PRINT_MESSAGE },
+    logUpdatedAt: iso ? Utilities.formatDate(new Date(iso), tz, 'yyyy-MM-dd HH:mm') : '',
+    rows: uniqueMasterRows_().map(r => Object.assign(childInfo_(r), { graduated: r.graduated, months: months.get(r.cid) || 0 })),
+  };
+}
+
+/** 選んだ園児の紙面データ。children は渡された順、refs は性別ごとの発育曲線（0〜78か月） */
+function getGraduatePrintPages(cids) {
+  requireAdmin_();
+  if (!Array.isArray(cids) || cids.length === 0) throw new Error('印刷する園児が選ばれていません。');
+  const ids = [...new Set(cids.map(c => {
+    const s = typeof c === 'string' || typeof c === 'number' ? String(c).trim() : '';
+    if (!s) throw new Error('child_id の指定が正しくありません。画面を開き直してください。');
+    return normalizeId_(s);
+  }))];
+  const byCid = new Map(uniqueMasterRows_().map(r => [r.cid, r]));
+  const log = readGradPrintLog_();
+  const classes = readGradPrintClasses_();
+  const children = ids.map(cid => {
+    const r = byCid.get(cid);
+    if (!r) throw new Error(`園児マスターに child_id ${cid} がありません。画面を開き直してください。`);
+    return buildGradPrintChild_(r, log.get(cid) || [], classes.get(cid) || new Map());
+  });
+  return { children, refs: { male: gradPrintRef_('male'), female: gradPrintRef_('female') } };
+}
+
+/************ 読み取り ************/
+/** 園児マスターの行に gender を足したもの。child_id が重複していたら先の行を使う */
+function uniqueMasterRows_() {
+  const m = readMasterRows_();
+  const gi = m.header.indexOf('gender');
+  const seen = new Set();
+  return m.rows.filter(r => !seen.has(r.cid) && seen.add(r.cid)).map(r => {
+    const g = gi === -1 ? '' : String(m.values[r.rowNum - 1][gi]).trim();
+    return Object.assign(r, { gender: g === '男' ? 'male' : g === '女' ? 'female' : null });
+  });
+}
+
+/** 縦持ちログを child_id → [{ ym, h, w }]（年月順）にする。両方とも値が無い行は入れない */
+function readGradPrintLog_() {
+  const map = new Map();
+  const sh = getSS_().getSheetByName(SHEET_LOG);
+  if (!sh || sh.getLastRow() < 2) return map;
+  // 0 以下は未入力とみなす。表の値と伸びが食い違わないよう、先に小数第1位へそろえる
+  const num = v => { const n = toNumberOrNull_(v); return n !== null && n > 0 ? Math.round(n * 10) / 10 : null; };
+  sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues().forEach(r => {
+    const raw = String(r[0] == null ? '' : r[0]).trim();
+    const ym = ymToYYYYMM_(r[1]);
+    const rec = { ym, h: num(r[2]), w: num(r[3]) };
+    if (!raw || !/^\d{4}-(0[1-9]|1[0-2])$/.test(ym) || (rec.h === null && rec.w === null)) return;
+    const cid = normalizeId_(raw);
+    if (!map.has(cid)) map.set(cid, []);
+    map.get(cid).push(rec);
+  });
+  map.forEach(list => list.sort((a, b) => a.ym.localeCompare(b.ym)));
+  return map;
+}
+
+/** 所属_年度を child_id → (年度 → クラス名) にする。同じ年度の行が2つあれば、保護者画面と同じく先の行を使う */
+function readGradPrintClasses_() {
+  const map = new Map();
+  const sh = getSS_().getSheetByName(SHEET_BELONGS);
+  if (!sh) return map;
+  const v = sh.getDataRange().getValues();
+  const head = v[0].map(x => String(x).trim());
+  const ci = head.indexOf('child_id'), fi = head.indexOf('fy'), ni = head.indexOf('class');
+  if (ci === -1 || fi === -1 || ni === -1) return map;
+  v.slice(1).forEach(r => {
+    const raw = String(r[ci] == null ? '' : r[ci]).trim();
+    const fy = Number(r[fi]);
+    if (!raw || !fy) return;
+    const cid = normalizeId_(raw);
+    if (!map.has(cid)) map.set(cid, new Map());
+    if (!map.get(cid).has(fy)) map.get(cid).set(fy, String(r[ni] == null ? '' : r[ni]).trim());
+  });
+  return map;
+}
+
+/************ 紙面の計算 ************/
+function buildGradPrintChild_(row, records, classByFy) {
+  const key = birthdaySortKey_(row.birthday); // yyyymmdd。空欄や読めない日付は null
+  const pad = n => String(n).padStart(2, '0');
+  const birthday = key ? `${Math.floor(key / 10000)}-${pad(Math.floor(key / 100) % 100)}-${pad(key % 100)}` : null;
+  const notes = [];
+  // 生まれる前の記録があるなら、生年月日か年月の誤り。月齢では描けないので年月で描く
+  const useAge = !!birthday && !records.some(r => calcMonthAge_(birthday, r.ym) < 0);
+  if (!records.length) notes.push('記録がありません');
+  if (!birthday) notes.push('生年月日が無いため、標準の帯は出ません');
+  else if (!useAge) notes.push('生年月日より前の記録があるため、標準の帯は出ません。生年月日を確認してください');
+  else if (!row.gender) notes.push('性別が無いため、標準の帯は出ません');
+
+  const points = records.map(r => ({ ym: r.ym, age: useAge ? calcMonthAge_(birthday, r.ym) : null, h: r.h, w: r.w }));
+  return {
+    child_id: row.cid,
+    name: String(row.name).replace(/[\u200B-\u200F\uFEFF]/g, '').replace(/\s+/g, ' ').trim(),
+    class: row.cls,
+    birthday,
+    gender: row.gender,
+    points,
+    period: points.length ? { from: points[0].ym, to: points[points.length - 1].ym } : null,
+    milestones: gradPrintMilestones_(points, classByFy),
+    growth: { h: gradPrintGrowth_(points, 'h'), w: gradPrintGrowth_(points, 'w') },
+    notes,
+  };
+}
+
+/**
+ * 表に出す記録。最初の記録 → 各年度の最初の記録 → 最後の記録。どれにも、その年度（fy）とクラス名（fyClass）を付ける。
+ * 年度内では、身長と体重がそろった最初の月を優先する。最初・最後の記録と同じ月になる年度の行は出さない。
+ */
+function gradPrintMilestones_(points, classByFy) {
+  if (!points.length) return [];
+  const first = points[0], last = points[points.length - 1];
+  const fyOf = p => { const [y, m] = p.ym.split('-').map(Number); return m >= 4 ? y : y - 1; };
+  const entry = (kind, p) => Object.assign({ kind, fy: fyOf(p), fyClass: classByFy.get(fyOf(p)) || '' }, p);
+  const out = [entry('first', first)];
+  if (first === last) return out;
+  const byFy = new Map();
+  points.forEach(p => {
+    if (!byFy.has(fyOf(p))) byFy.set(fyOf(p), []);
+    byFy.get(fyOf(p)).push(p);
+  });
+  byFy.forEach(list => {
+    if (list[0] === first) return;
+    const p = list.find(x => x.h !== null && x.w !== null) || list[0];
+    if (p !== last) out.push(entry('fy', p));
+  });
+  out.push(entry('last', last));
+  return out;
+}
+
+/** 項目ごとの伸び。その項目の値がある最初と最後の月で計算する。2回以上の記録が無ければ null */
+function gradPrintGrowth_(points, k) {
+  const list = points.filter(p => p[k] !== null);
+  if (list.length < 2) return null;
+  const a = list[0], b = list[list.length - 1];
+  return { diff: Math.round((b[k] - a[k]) * 10) / 10, from: a.ym, to: b.ym };
+}
+
+/** 発育曲線。配列の番号が月齢 */
+function gradPrintRef_(gender) {
+  const out = { h: [], w: [] };
+  for (let age = 0; age <= GRAD_PRINT_REF_MAX_AGE; age++) {
+    out.h.push(lookupPercentile_(gender, 'height', age));
+    out.w.push(lookupPercentile_(gender, 'weight', age));
+  }
+  return out;
+}
