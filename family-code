@@ -1,6 +1,6 @@
 /**
  * family-code.gs
- * 兄弟グループ管理（family_id を正本にした sibling 列の再計算）・整合性チェック・入力シートA〜C列の保護
+ * 兄弟グループ管理（family_id が正本。sibling_* 列は読み書きしない）・整合性チェック・入力シートA〜C列の保護
  *
  * - 公開関数（末尾 _ なし）はすべて冒頭で requireAdmin_() を通す。
  * - 管理画面（ダイアログ）に返すデータは child_id / family_id / 氏名 / クラス / 生年月日だけ。token は返さない。
@@ -12,8 +12,7 @@
 const COL_FAMILY = 'family_id';
 const FAMILY_ID_SEQ_PROP = 'FAMILY_ID_SEQ';           // 発行済み family_id の最大番号（欠番を再利用しない）
 const FAMILY_ID_PATTERN = /^F\d{4}$/;
-const MAX_FAMILY_SIZE = 3;                            // sibling 列が2枠のため
-const SIBLING_COLS = ['sibling_name_1', 'sibling_token_1', 'sibling_name_2', 'sibling_token_2'];
+const FAMILY_WARN_SIZE = 5;                           // この人数以上の組は「注意」に出す（上限ではない）
 const SHEET_SIBLING_SNAPSHOT = '_兄弟スナップショット';
 const SHEET_INTEGRITY_REPORT = '整合性チェック結果';
 const INPUT_KEY_PROTECT_DESC = '入力シートA〜C列保護（child_id・氏名・クラス）';
@@ -35,7 +34,6 @@ function readMasterRows_() {
     cls: col('class'),
     status: col(COL_STATUS),
     family: col(COL_FAMILY),
-    sib: SIBLING_COLS.map(c => col(c)),
   };
   const cell = (r, i) => (i === -1 ? '' : r[i]);
   const rows = [];
@@ -52,10 +50,6 @@ function readMasterRows_() {
       token: String(cell(r, idx.token) || '').trim(),
       graduated: idx.status !== -1 && isGraduated_(r[idx.status]),
       familyRaw: idx.family === -1 ? '' : String(r[idx.family] == null ? '' : r[idx.family]),
-      sib: [
-        { name: String(cell(r, idx.sib[0]) || ''), token: String(cell(r, idx.sib[1]) || '').trim() },
-        { name: String(cell(r, idx.sib[2]) || ''), token: String(cell(r, idx.sib[3]) || '').trim() },
-      ],
     });
   }
   return { sh, values, header, idx, rows };
@@ -96,11 +90,13 @@ function checkFamilyId_(raw) {
 }
 
 /**
- * family_id 列を検証し、正しい組だけを Map(family_id → rows) で返す。
- * エラー: 表記ゆれ・1人だけの組・4人以上の組・token が空の園児が組に入っている
+ * family_id 列を検証し、正しい組だけを Map(family_id → rows) で返す。人数の上限はない。
+ * エラー: 表記ゆれ（形式不正）・1人だけの組
+ * 注意（warnings）: 5人以上の組・token が空の園児が組に入っている（保護者画面のタブには出ない）
  */
 function validateFamilies_(rows) {
   const errors = [];
+  const warnings = [];
   const families = new Map();
   rows.forEach(row => {
     const c = checkFamilyId_(row.familyRaw);
@@ -116,140 +112,10 @@ function validateFamilies_(rows) {
   families.forEach((members, fid) => {
     const names = members.map(r => `${r.cid} ${normalizeName_(r.name)}`).join('、');
     if (members.length === 1) errors.push(`1人だけの family_id: ${fid}（${names}）`);
-    if (members.length > MAX_FAMILY_SIZE) errors.push(`${MAX_FAMILY_SIZE + 1}人以上の family_id: ${fid}（${members.length}人: ${names}）`);
-    members.forEach(r => { if (!r.token) errors.push(`token が空の園児が組に入っています: ${fid} ${r.cid}（${r.rowNum}行目）`); });
+    if (members.length >= FAMILY_WARN_SIZE) warnings.push(`${FAMILY_WARN_SIZE}人以上の family_id: ${fid}（${members.length}人: ${names}）`);
+    members.forEach(r => { if (!r.token) warnings.push(`token が空の園児が組に入っています（保護者画面のタブには出ません）: ${fid} ${r.cid}（${r.rowNum}行目）`); });
   });
-  return { errors, families };
-}
-
-/** sibling_token のつながりを園児の組（child_id の組）として返す。存在しない token・自分自身へのリンクはエラー */
-function readSiblingLinks_(rows) {
-  const errors = [];
-  const warnings = [];
-  const byToken = new Map();
-  rows.forEach(r => {
-    if (!r.token) return;
-    if (byToken.has(r.token)) errors.push(`token の重複: ${byToken.get(r.token).cid} と ${r.cid}`);
-    else byToken.set(r.token, r);
-  });
-  const links = new Map(); // cid -> Set(cid)
-  rows.forEach(r => {
-    links.set(r.cid, new Set());
-    r.sib.forEach((s, i) => {
-      if (!s.token) return;
-      const target = byToken.get(s.token);
-      if (!target) { errors.push(`存在しない token へのリンク: ${r.cid} ${normalizeName_(r.name)} の sibling_token_${i + 1}`); return; }
-      if (target.cid === r.cid) { errors.push(`自分自身へのリンク: ${r.cid} の sibling_token_${i + 1}`); return; }
-      links.get(r.cid).add(target.cid);
-      if (s.name && normalizeName_(s.name) !== normalizeName_(target.name)) {
-        warnings.push(`sibling_name とリンク先の氏名が違います: ${r.cid} の sibling_name_${i + 1}「${normalizeName_(s.name)}」/ ${target.cid}「${normalizeName_(target.name)}」（既存値のまま残します）`);
-      }
-    });
-  });
-  return { errors, warnings, links, byToken };
-}
-
-function pairKey_(a, b) { return compareCid_(a, b) <= 0 ? a + '|' + b : b + '|' + a; }
-
-function pairInfo_(key, byCid) {
-  return key.split('|').map(cid => (byCid.has(cid) ? childInfo_(byCid.get(cid)) : { child_id: cid, name: '（不明）', class: '', birthday: '' }));
-}
-
-/************ family_id 初期付与 ************/
-/** 既存の sibling_token のつながりから family_id の割り当て案を作る（書き込みはしない） */
-function planFamilyIdInit_(m) {
-  const errors = [];
-  if (m.idx.family !== -1 && m.rows.some(r => String(r.familyRaw).trim() !== '')) {
-    errors.push('family_id 列にすでに値があります。初期付与は family_id が空のときだけ実行できます。');
-  }
-  const L = readSiblingLinks_(m.rows);
-  errors.push(...L.errors);
-  const byCid = new Map(m.rows.map(r => [r.cid, r]));
-
-  // つながり（無向）で組を作る
-  const parent = new Map(m.rows.map(r => [r.cid, r.cid]));
-  const find = x => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
-  L.links.forEach((set, a) => set.forEach(b => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); }));
-  const groups = new Map();
-  m.rows.forEach(r => { const root = find(r.cid); if (!groups.has(root)) groups.set(root, []); groups.get(root).push(r.cid); });
-
-  const comps = [...groups.values()].filter(g => g.length >= 2).map(g => g.sort(compareCid_));
-  comps.sort((a, b) => compareCid_(a[0], b[0]));
-  comps.forEach(g => {
-    const names = g.map(c => `${c} ${normalizeName_(byCid.get(c).name)}`).join('、');
-    if (g.length > MAX_FAMILY_SIZE) errors.push(`${MAX_FAMILY_SIZE + 1}人以上のつながり: ${names}`);
-    // 全員が他の全員とリンクしていること（片方向・不足があると family_id からの再計算で表示が変わる）
-    g.forEach(c => {
-      const expected = g.filter(x => x !== c);
-      const actual = L.links.get(c);
-      const missing = expected.filter(x => !actual.has(x));
-      if (missing.length) errors.push(`片方向または不足のリンク: ${c} ${normalizeName_(byCid.get(c).name)} から ${missing.join('、')} へのリンクがありません（組: ${names}）`);
-    });
-  });
-
-  const assignments = comps.map((g, i) => ({ family_id: 'F' + String(i + 1).padStart(4, '0'), members: g }));
-  const fingerprint = sha256Hex_({
-    kind: 'familyInit',
-    rows: m.rows.map(r => [r.cid, r.token, r.familyRaw, r.sib[0].token, r.sib[1].token]),
-    assignments,
-  });
-  return { errors, warnings: L.warnings, assignments, byCid, fingerprint };
-}
-
-function previewFamilyIdInit() {
-  requireAdmin_();
-  const m = readMasterRows_();
-  const p = planFamilyIdInit_(m);
-  const people = p.assignments.reduce((n, a) => n + a.members.length, 0);
-  return {
-    errors: p.errors,
-    warnings: p.warnings,
-    fingerprint: p.fingerprint,
-    canApply: p.errors.length === 0 && p.assignments.length > 0,
-    summary: p.errors.length ? '' : `${p.assignments.length} 組 ${people} 名に family_id を付けます（` +
-      [2, 3].map(n => `${n}人組 ${p.assignments.filter(a => a.members.length === n).length}`).join('、') +
-      '）。sibling 列は変更しません。',
-    families: p.assignments.map(a => ({ family_id: a.family_id, members: a.members.map(c => childInfo_(p.byCid.get(c))) })),
-  };
-}
-
-function applyFamilyIdInit(fingerprint) {
-  requireAdmin_();
-  return withDocumentLock_(() => {
-    const m = readMasterRows_();
-    const p = planFamilyIdInit_(m);
-    if (p.errors.length) throw new Error('エラーがあるため保存しませんでした。\n' + formatErrorList_(p.errors));
-    if (p.fingerprint !== fingerprint) throw new Error('確認画面を開いた後に園児マスターが変更されました。もう一度開き直してください。');
-
-    const sh = m.sh;
-    let col = m.idx.family + 1;
-    if (m.idx.family === -1) {
-      col = sh.getLastColumn() + 1;
-      if (col > sh.getMaxColumns()) sh.insertColumnsAfter(sh.getMaxColumns(), col - sh.getMaxColumns());
-      sh.getRange(1, col).setValue(COL_FAMILY);
-    }
-    if (isProtectedHeader_(m.header[col - 1] || COL_FAMILY)) throw new Error('family_id の書き込み先が保護対象の列です。');
-
-    const fidByCid = new Map();
-    p.assignments.forEach(a => a.members.forEach(c => fidByCid.set(c, a.family_id)));
-    const lastRow = sh.getLastRow();
-    if (lastRow >= 2) {
-      const out = [];
-      const cids = sh.getRange(2, m.idx.child + 1, lastRow - 1, 1).getValues();
-      cids.forEach(([v]) => {
-        const raw = String(v == null ? '' : v).trim();
-        out.push([raw ? (fidByCid.get(normalizeId_(raw)) || '') : '']);
-      });
-      const range = sh.getRange(2, col, lastRow - 1, 1);
-      range.setNumberFormat('@');
-      range.setValues(out);
-    }
-    const props = PropertiesService.getScriptProperties();
-    const seq = Math.max(Number(props.getProperty(FAMILY_ID_SEQ_PROP) || 0), p.assignments.length);
-    props.setProperty(FAMILY_ID_SEQ_PROP, String(seq));
-    SpreadsheetApp.flush();
-    return { message: `${p.assignments.length} 組に family_id を付けました（F0001〜F${String(p.assignments.length).padStart(4, '0')}）。` };
-  });
+  return { errors, warnings, families };
 }
 
 /** 新しい family_id を発行する（最大値＋1。欠番は再利用しない）。ロック内で呼ぶこと */
@@ -263,117 +129,126 @@ function nextFamilyId_(rows) {
   return 'F' + String(next).padStart(4, '0');
 }
 
-/************ 兄弟リンクの再計算 ************/
+/************ 兄弟グループ管理（モーダル） ************/
 /**
- * family_id から sibling_name/token 4列のあるべき値を計算し、差分を返す（書き込みはしない）。
- * - 組の顔ぶれ（token の集合）が今と同じ行は書き換えない（並び順・sibling_name の表記を保つ）。
- * - 変わる行は、兄弟を生年月日の古い順（同じなら child_id 順）に並べる。
- *   今もリンクしている兄弟の sibling_name は既存値を残し、新しい兄弟だけ氏名から空白等を除いた値にする。
+ * 画面には child_id / 氏名 / クラス / 生年月日 / 卒園 / family_id だけを送る。
+ * token・parent_url・QRコードURL・AutoCrat 列は送らない。
+ * 編集は画面の中で行い、「マスタに保存」で { fingerprint, changes: [{ cid, familyRef }] } だけを受け取る。
+ * familyRef は ''（外す）・既存の Fxxxx・新しい組の仮ID（NEW_1 など）。
  */
-function planSiblingSync_(m) {
-  const errors = [];
-  if (m.idx.family === -1) errors.push('園児マスターに family_id 列がありません。先に「family_id 初期付与」を実行してください。');
-  m.idx.sib.forEach((i, k) => { if (i === -1) errors.push(`園児マスターに ${SIBLING_COLS[k]} 列がありません。`); });
-  if (errors.length) return { errors, warnings: [], changes: [], newPairs: [], brokenPairs: [], byCid: new Map(), fingerprint: '' };
+const FAMILY_NEW_REF_PATTERN = /^NEW_\d{1,4}$/;
 
-  const V = validateFamilies_(m.rows);
-  errors.push(...V.errors);
-  const L = readSiblingLinks_(m.rows);
-  errors.push(...L.errors.filter(e => e.startsWith('token の重複')));
-  const byCid = new Map(m.rows.map(r => [r.cid, r]));
-  const famOf = new Map();
-  V.families.forEach((members, fid) => members.forEach(r => famOf.set(r.cid, fid)));
-
-  const byBirthday = (a, b) => {
-    const ba = a.birthday || '9999', bb = b.birthday || '9999';
-    return ba !== bb ? (ba < bb ? -1 : 1) : compareCid_(a.cid, b.cid);
-  };
-
-  const changes = [];
-  m.rows.forEach(r => {
-    const fid = famOf.get(r.cid);
-    const members = fid ? V.families.get(fid).filter(x => x.cid !== r.cid).sort(byBirthday) : [];
-    const current = r.sib.map(s => s.token).filter(Boolean);
-    const desired = members.map(x => x.token);
-    const same = current.length === desired.length && desired.every(t => current.indexOf(t) !== -1);
-    if (same) return;
-    const slots = members.map(x => {
-      const existing = r.sib.find(s => s.token === x.token);
-      return { name: existing && existing.name ? existing.name : normalizeName_(x.name), token: x.token };
-    });
-    while (slots.length < 2) slots.push({ name: '', token: '' });
-    changes.push({ rowNum: r.rowNum, cid: r.cid, slots });
-  });
-
-  const currentPairs = new Set();
-  L.links.forEach((set, a) => set.forEach(b => currentPairs.add(pairKey_(a, b))));
-  const desiredPairs = new Set();
-  V.families.forEach(members => {
-    for (let i = 0; i < members.length; i++) for (let j = i + 1; j < members.length; j++) desiredPairs.add(pairKey_(members[i].cid, members[j].cid));
-  });
-  const newPairs = [...desiredPairs].filter(k => !currentPairs.has(k)).sort();
-  const brokenPairs = [...currentPairs].filter(k => !desiredPairs.has(k)).sort();
-  const brokenLinks = L.errors.filter(e => e.startsWith('存在しない token') || e.startsWith('自分自身'));
-
-  const fingerprint = sha256Hex_({
-    kind: 'siblingSync',
-    rows: m.rows.map(r => [r.cid, r.token, r.familyRaw, r.sib[0].name, r.sib[0].token, r.sib[1].name, r.sib[1].token]),
-    changes,
-  });
-  return { errors, warnings: L.warnings.concat(brokenLinks.map(e => e + '（再計算で消えます）')), changes, newPairs, brokenPairs, byCid, fingerprint };
+function openFamilyManagerDialog() {
+  requireAdmin_();
+  const html = HtmlService.createTemplateFromFile('family-manager').evaluate().setWidth(700).setHeight(640);
+  SpreadsheetApp.getUi().showModalDialog(html, '兄弟グループ管理');
 }
 
-function previewSiblingSync() {
+function getFamilyManagerData() {
   requireAdmin_();
   const m = readMasterRows_();
-  const p = planSiblingSync_(m);
+  if (m.idx.family === -1) throw new Error('園児マスターに family_id 列がありません。');
+  const V = validateFamilies_(m.rows);
+  const errors = V.errors.slice();
+  const dup = duplicateChildIds_(m.rows);
+  if (dup.length) errors.push('園児マスターの child_id が重複しています: ' + dup.join('、'));
   return {
-    errors: p.errors,
-    warnings: p.warnings,
-    fingerprint: p.fingerprint,
-    canApply: p.errors.length === 0 && p.changes.length > 0,
-    summary: p.errors.length ? '' : (p.changes.length === 0
-      ? '変更はありません（全員の sibling 列が family_id と一致しています）。'
-      : `${p.changes.length} 行の sibling 列を書き換えます。`),
-    newPairs: p.newPairs.map(k => pairInfo_(k, p.byCid)),
-    brokenPairs: p.brokenPairs.map(k => pairInfo_(k, p.byCid)),
-    changedRows: p.changes.map(c => childInfo_(p.byCid.get(c.cid))),
+    fingerprint: familyManagerFingerprint_(m),
+    errors,
+    warnings: V.warnings,
+    rows: m.rows.map(r => ({
+      cid: r.cid,
+      name: normalizeName_(r.name),
+      cls: r.cls,
+      birthday: r.birthday,
+      graduated: r.graduated,
+      family: String(r.familyRaw),
+    })),
   };
 }
 
-function applySiblingSync(fingerprint) {
+function saveFamilyManagerChanges(payload) {
   requireAdmin_();
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const changes = Array.isArray(p.changes) ? p.changes : null;
+  if (typeof p.fingerprint !== 'string' || !changes) throw new Error('保存する内容が正しくありません。画面を開き直してください。');
   return withDocumentLock_(() => {
     const m = readMasterRows_();
-    const p = planSiblingSync_(m);
-    if (p.errors.length) throw new Error('エラーがあるため保存しませんでした。\n' + formatErrorList_(p.errors));
-    if (p.fingerprint !== fingerprint) throw new Error('確認画面を開いた後に園児マスターが変更されました。もう一度開き直してください。');
-    writeSiblingChanges_(m, p.changes);
+    if (m.idx.family === -1) throw new Error('園児マスターに family_id 列がありません。');
+    if (familyManagerFingerprint_(m) !== p.fingerprint) throw new Error('画面を開いた後に園児マスターが変更されました。保存せずに中止しました。画面を開き直してください。');
+    const dup = duplicateChildIds_(m.rows);
+    if (dup.length) throw new Error('園児マスターの child_id が重複しているため保存できません: ' + dup.join('、'));
+    if (isProtectedHeader_(m.header[m.idx.family])) throw new Error('family_id 列が保護対象の列になっています。');
+
+    const byCid = new Map(m.rows.map(r => [r.cid, r]));
+    const existing = new Set();
+    m.rows.forEach(r => { const c = checkFamilyId_(r.familyRaw); if (c.ok) existing.add(c.value); });
+
+    const errors = [];
+    const next = new Map(); // cid -> familyRef
+    changes.forEach((c, i) => {
+      const rawCid = c && c.cid != null ? String(c.cid).trim() : '';
+      const ref = c && typeof c.familyRef === 'string' ? c.familyRef : null;
+      const cid = rawCid ? normalizeId_(rawCid) : '';
+      if (!cid || !byCid.has(cid)) { errors.push(`園児マスターにない child_id です: ${rawCid || '（空）'}`); return; }
+      if (next.has(cid)) { errors.push(`同じ child_id の変更が2つあります: ${cid}`); return; }
+      if (ref === null) { errors.push(`${cid}: family_id の指定が正しくありません`); return; }
+      if (ref !== '' && !FAMILY_NEW_REF_PATTERN.test(ref)) {
+        const k = checkFamilyId_(ref);
+        if (!k.ok) { errors.push(`${cid}: family_id「${ref}」の形式が正しくありません`); return; }
+        if (!existing.has(k.value)) { errors.push(`${cid}: family_id ${k.value} は園児マスターにありません`); return; }
+      }
+      next.set(cid, ref);
+    });
+    if (errors.length) throw new Error('保存できませんでした。\n' + formatErrorList_(errors));
+
+    // 変更後の全行で、新しい組（NEW_*）の人数を確認する
+    const finalRef = r => (next.has(r.cid) ? next.get(r.cid) : r.familyRaw);
+    const newCount = new Map();
+    m.rows.forEach(r => { const f = finalRef(r); if (FAMILY_NEW_REF_PATTERN.test(f)) newCount.set(f, (newCount.get(f) || 0) + 1); });
+    newCount.forEach((n, f) => { if (n < 2) errors.push(`新しい組 ${f} が1人だけです`); });
+    // 既存の組を先に検証（NEW_* は除いて）。1人だけの組・形式不正があれば番号を発行せずに止める
+    const pre = validateFamilies_(m.rows.filter(r => !FAMILY_NEW_REF_PATTERN.test(finalRef(r))).map(r => Object.assign({}, r, { familyRaw: finalRef(r) })));
+    errors.push(...pre.errors);
+    if (errors.length) throw new Error('保存できませんでした。\n' + formatErrorList_(errors));
+
+    // 新しい組に family_id を1回ずつ発行（FAMILY_ID_SEQ を使い、欠番は再利用しない）
+    const issued = new Map();
+    [...newCount.keys()].sort((a, b) => parseInt(a.slice(4), 10) - parseInt(b.slice(4), 10)).forEach(f => issued.set(f, nextFamilyId_(m.rows)));
+    const finalRows = m.rows.map(r => {
+      const f = finalRef(r);
+      return Object.assign({}, r, { familyRaw: issued.has(f) ? issued.get(f) : f });
+    });
+    const V = validateFamilies_(finalRows);
+    if (V.errors.length) throw new Error('保存できませんでした。\n' + formatErrorList_(V.errors));
+
+    // 変わった行の family_id セルだけを書く
+    const col = m.idx.family + 1;
+    let changed = 0;
+    finalRows.forEach((r, i) => {
+      if (r.familyRaw === m.rows[i].familyRaw) return;
+      const cell = m.sh.getRange(r.rowNum, col);
+      cell.setNumberFormat('@');
+      cell.setValue(r.familyRaw);
+      changed++;
+    });
     SpreadsheetApp.flush();
-    return { message: p.changes.length + ' 行の sibling 列を更新しました。' };
+    return { message: `保存しました（変更 ${changed}件）`, changed, issued: [...issued.values()] };
   });
 }
 
-/** sibling 4列だけを書き込む（ヘッダー名で列を特定。保護対象列なら中止） */
-function writeSiblingChanges_(m, changes) {
-  m.idx.sib.forEach(i => { if (isProtectedHeader_(m.header[i])) throw new Error('sibling 列の位置に保護対象の列があります: ' + m.header[i]); });
-  changes.forEach(c => {
-    const vals = [c.slots[0].name, c.slots[0].token, c.slots[1].name, c.slots[1].token];
-    m.idx.sib.forEach((i, k) => m.sh.getRange(c.rowNum, i + 1).setValue(vals[k]));
-  });
+/** 兄弟グループ管理の指紋: 行番号・child_id・family_id・卒園 */
+function familyManagerFingerprint_(m) {
+  return sha256Hex_({ kind: 'familyManager', rows: m.rows.map(r => [r.rowNum, r.cid, r.familyRaw, r.graduated]) });
+}
+
+function duplicateChildIds_(rows) {
+  const seen = new Set(), dup = new Set();
+  rows.forEach(r => { if (seen.has(r.cid)) dup.add(r.cid); else seen.add(r.cid); });
+  return [...dup];
 }
 
 /************ 確認画面（モーダルダイアログ） ************/
-function openFamilyIdInitDialog() {
-  requireAdmin_();
-  openAdminDialog_('familyInit', 'family_id 初期付与の確認');
-}
-
-function openSiblingSyncDialog() {
-  requireAdmin_();
-  openAdminDialog_('siblingSync', '兄弟リンク再計算の確認');
-}
-
 function openAdminDialog_(mode, title) {
   const tpl = HtmlService.createTemplateFromFile('admin-dialog');
   tpl.modeJson = JSON.stringify(mode);
@@ -423,6 +298,72 @@ function compareSiblingSnapshot() {
     ui.ButtonSet.OK);
 }
 
+/************ 移行検証: sibling_token と family_id の兄弟が一致するか ************/
+/**
+ * 全園児について「sibling_token_1/2 から得られる兄弟 token の集合」と
+ * 「family_id から得られる兄弟 token の集合（保護者画面と同じ masterFindByToken_ の結果）」を比べる。読み取り専用。
+ * token の過不足は差分として報告し、名前・並び順の違いは想定内として件数と例だけ示す。token は画面に出さない。
+ */
+function verifyFamilyIdSiblings() {
+  requireAdmin_();
+  const ui = SpreadsheetApp.getUi();
+  const values = getSS_().getSheetByName(SHEET_MASTER).getDataRange().getValues();
+  const r = verifyFamilyIdSiblings_(values);
+  if (r.error) { ui.alert('family_id の兄弟チェック', r.error, ui.ButtonSet.OK); return; }
+  const lines = [];
+  if (r.diffs.length === 0) lines.push(`token の差分 0 件（${r.checked} 名すべて一致）`);
+  else lines.push(`token の差分 ${r.diffs.length} 件（${r.checked} 名中）`, '', formatErrorList_(r.diffs.map(d => d.message)));
+  if (r.infoOnly.length) {
+    lines.push('', `参考: 名前・並び順だけ違う ${r.infoOnly.length} 名（想定内。対応は不要です）`,
+      formatErrorList_(r.infoOnly.map(d => d.message), 10));
+  }
+  ui.alert('family_id の兄弟チェック', lines.join('\n'), ui.ButtonSet.OK);
+}
+
+function verifyFamilyIdSiblings_(values) {
+  const head = values[0].map(h => String(h).trim());
+  const ti = head.indexOf('token'), ci = head.indexOf('child_id'), ni = head.indexOf('name');
+  const st = ['sibling_token_1', 'sibling_token_2'].map(h => head.indexOf(h));
+  const sn = ['sibling_name_1', 'sibling_name_2'].map(h => head.indexOf(h));
+  if (ti === -1 || ci === -1) return { error: '園児マスターに child_id または token 列がありません。' };
+  if (st.every(i => i === -1)) return { error: '園児マスターに sibling_token_1/2 列がないため、比較できません。' };
+  if (head.indexOf(COL_FAMILY) === -1) return { error: '園児マスターに family_id 列がありません。' };
+  const nameOfToken = new Map();
+  for (let i = 1; i < values.length; i++) {
+    const t = String(values[i][ti] || '').trim();
+    if (t) nameOfToken.set(t, `${normalizeId_(values[i][ci])} ${normalizeName_(values[i][ni])}`);
+  }
+  const who = t => nameOfToken.get(t) || '（園児マスターに無い token）';
+  const diffs = [], infoOnly = [];
+  let checked = 0;
+  for (let i = 1; i < values.length; i++) {
+    const token = values[i][ti];
+    if (!String(token || '').trim()) continue;
+    const found = masterFindByToken_(values, token);
+    if (!found) continue;
+    checked++;
+    const label = `${normalizeId_(values[i][ci])} ${normalizeName_(values[i][ni])}`;
+    const oldList = st.map((c, k) => ({ token: c === -1 ? '' : String(values[i][c] || '').trim(), name: sn[k] === -1 ? '' : String(values[i][sn[k]] || '') }))
+      .filter(x => x.token !== '');
+    const newList = found.siblings;
+    const oldSet = new Set(oldList.map(x => x.token)), newSet = new Set(newList.map(x => x.token));
+    const missing = [...oldSet].filter(t => !newSet.has(t));
+    const extra = [...newSet].filter(t => !oldSet.has(t));
+    if (missing.length || extra.length) {
+      const parts = [];
+      if (missing.length) parts.push('family_id で消える兄弟: ' + missing.map(who).join('、'));
+      if (extra.length) parts.push('family_id で増える兄弟: ' + extra.map(who).join('、'));
+      diffs.push({ cid: normalizeId_(values[i][ci]), missing: missing.length, extra: extra.length, message: `${label}（${parts.join(' / ')}）` });
+      continue;
+    }
+    const sameNames = oldList.length === newList.length && oldList.every((x, k) => x.token === newList[k].token && x.name === newList[k].name);
+    if (!sameNames) {
+      infoOnly.push({ cid: normalizeId_(values[i][ci]), message: `${label}: ${oldList.map(x => x.name || '兄弟').join('・')} → ${newList.map(x => x.name).join('・')}` });
+    }
+  }
+  return { checked, diffs, infoOnly };
+}
+
 function computeSiblingHashes_() {
   const values = getSS_().getSheetByName(SHEET_MASTER).getDataRange().getValues();
   const head = values[0].map(h => String(h).trim());
@@ -443,7 +384,7 @@ function computeSiblingHashes_() {
  * 入力シートと園児マスター・所属_年度の不一致を一覧にする。データは一切直さない。
  * 重複（シート内・シート横断の child_id、(child_id, ym)、見出しの年月重複、園児マスターの child_id）、A列のマスター不在、氏名不一致、
  * クラス不一致（園児マスター / 所属_年度（当年度）/ 入力シートC列）、当年度の所属なし、
- * token の空欄・重複、family_id の検証エラーと sibling 列の未反映。
+ * token の空欄・重複、family_id の検証（エラー・5人以上などの注意）。
  */
 function runIntegrityCheck() {
   requireAdmin_();
@@ -540,11 +481,9 @@ function collectIntegrityIssues_() {
   });
 
   if (m.idx.family !== -1) {
-    const p = planSiblingSync_(m);
-    p.errors.forEach(e => items.push({ kind: '兄弟（family_id）', detail: e }));
-    if (!p.errors.length && p.changes.length) {
-      items.push({ kind: '兄弟リンク未反映', detail: `${p.changes.length} 行の sibling 列が family_id と一致していません（「兄弟リンク再計算」で反映）: ${p.changes.map(c => c.cid).join('、')}` });
-    }
+    const V = validateFamilies_(m.rows);
+    V.errors.forEach(e => items.push({ kind: '兄弟（family_id）', detail: e }));
+    V.warnings.forEach(e => items.push({ kind: '兄弟（注意）', detail: e }));
   }
   return items;
 }

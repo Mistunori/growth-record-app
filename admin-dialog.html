@@ -28,11 +28,10 @@
   <span id="status"></span>
 </div>
 <script>
-  // 管理画面には child_id / family_id / 氏名 / クラス / 生年月日 だけが届く（token はサーバーから返さない）
+  // 管理画面には child_id / 氏名 / クラス / 生年月日 などだけが届く（token はサーバーから返さない）
   const MODE = <?!= modeJson ?>;
+  // モードごとの確認・保存関数
   const FN = {
-    familyInit: { preview: 'previewFamilyIdInit', apply: 'applyFamilyIdInit' },
-    siblingSync: { preview: 'previewSiblingSync', apply: 'applySiblingSync' },
     enroll: { preview: 'previewEnrollment', apply: 'applyEnrollment' }
   }[MODE];
   let fingerprint = null;
@@ -78,17 +77,10 @@
     if (res.summary) content.appendChild(el('div', res.summary, 'summary'));
     list('エラー（保存できません）', res.errors, 'errors');
     list('注意', res.warnings, 'warnings');
-    if (MODE === 'familyInit') {
-      table('付与する family_id', ['family_id', '兄弟'], (res.families || []).map(f => [f.family_id, f.members.map(childText).join('\n')]));
-    } else if (MODE === 'enroll') {
-      table('登録する園児', ['行', 'child_id', 'IDの決め方', '氏名', '生年月日', 'クラス', '入園年度', '入力シート', 'family_id'],
+    if (MODE === 'enroll') {
+      table('登録する園児', ['行', 'child_id', 'IDの決め方', '氏名', '生年月日', 'クラス', '入園年度', '入力シート'],
         (res.items || []).map(it => [String(it.rowNum) + (it.resume ? '（再開）' : ''), it.child_id, it.idSource, it.name, it.birthday, it.class,
-          it.fy == null ? '' : String(it.fy), it.sheet, it.family_id]));
-      table('新しくつながる組', ['兄弟', '新入園児'], (res.newPairs || []).map(p => [childText(p[0]), childText(p[1])]));
-    } else {
-      table('新しくつながる組', ['園児', '園児'], (res.newPairs || []).map(p => [childText(p[0]), childText(p[1])]));
-      table('切れる組', ['園児', '園児'], (res.brokenPairs || []).map(p => [childText(p[0]), childText(p[1])]));
-      table('sibling 列を書き換える行', ['園児'], (res.changedRows || []).map(c => [childText(c)]));
+          it.fy == null ? '' : String(it.fy), it.sheet]));
     }
     applyBtn.style.display = res.canApply ? '' : 'none';
   }
@@ -119,7 +111,8 @@
   });
   document.getElementById('closeBtn').addEventListener('click', () => google.script.host.close());
 
-  google.script.run.withSuccessHandler(render).withFailureHandler(err => { content.textContent = ''; fail(err); })[FN.preview]();
+  if (!FN) { content.textContent = ''; fail('この確認画面は使えません（' + MODE + '）'); }
+  else google.script.run.withSuccessHandler(render).withFailureHandler(err => { content.textContent = ''; fail(err); })[FN.preview]();
 </script>
 </body>
 </html>

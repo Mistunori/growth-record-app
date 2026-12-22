@@ -40,12 +40,11 @@ function onOpen() {
     .addToUi();
 
   ui.createMenu('👪 兄弟管理')
-    .addItem('兄弟リンク再計算（確認画面）', 'openSiblingSyncDialog')
+    .addItem('兄弟グループ管理', 'openFamilyManagerDialog')
     .addSeparator()
     .addItem('スナップショット保存', 'saveSiblingSnapshot')
     .addItem('スナップショットと比較', 'compareSiblingSnapshot')
-    .addSeparator()
-    .addItem('family_id 初期付与（最初の1回だけ）', 'openFamilyIdInitDialog')
+    .addItem('family_id の兄弟チェック（旧リンクと比較）', 'verifyFamilyIdSiblings')
     .addToUi();
 }
 
