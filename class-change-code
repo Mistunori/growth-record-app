@@ -1,0 +1,537 @@
+/**
+ * class-change-code.gs
+ * クラス替え（年度途中の数名）と、年度末の進級・卒園の一括処理（モーダル画面 class-change-dialog で指定 → 確認 → 実行）
+ *
+ * - 公開関数（末尾 _ なし）はすべて冒頭で requireAdmin_() を通す。画面には token・parent_url・QRコードURL を送らない。
+ * - 園児マスターに書くのは「class」と「在園／卒園」の2列だけ（QRコード列・AutoCrat 列・family_id には書かない）。行は消さない。
+ * - 入力シートは、クラス名から enrollSheetForClass_（ENROLL_CLASS_SHEETS）で決める。
+ *   今いるシートと違う園児だけ、全部の月の値を移動先へ写し、写せたことを確かめてから元の行を消す。
+ *   （同じ child_id が2枚の入力シートにあると、縦持ちログの更新が重複エラーで止まるため、元の行は残せない）
+ * - 年度末は「①翌年度の列を追加 → ②入力シートのタブ名を変更 → ③この画面で進級」の順に行う。
+ *   タブ名の変更が先なら、クラスごと持ち上がる園児の行は動かない。混合のラズベリーや留年など、シートが変わる園児だけが動く。
+ * - 進め方: クラス替え_ログ に「処理中」と行き先を記録 → 所属_年度 → 入力シート → 園児マスター → ログを「完了」に。
+ *   どの段階も「今の状態」を見て足りない分だけ書くので、途中で止まっても、画面を開き直せば二重登録なしで続きから再開できる。
+ */
+
+/************ 設定 ************/
+const SHEET_CLASS_CHANGE_LOG = 'クラス替え_ログ'; // 氏名は残さない
+const CLASS_CHANGE_LOG_HEADERS = ['child_id', '区分', '年度', '変更前クラス', '変更後', '状態', '開始日時', '完了日時'];
+const CLASS_CHANGE_IN_PROGRESS = '処理中';
+const CLASS_CHANGE_DONE = '完了';
+const CLASS_CHANGE_MID = '年度途中';
+const CLASS_CHANGE_YEAR = '年度末';
+const CLASS_CHANGE_SKIP = '変更しない';       // 年度末の画面で「この園児には何もしない」を選ぶときの値
+const CLASS_CHANGE_MID_MAX = 20;              // 年度途中で一度に変更できる人数
+const CLASS_CHANGE_RENAME_HINT = 3;           // 1枚のシートの過半数、かつこの人数以上が同じシートへ移るなら、タブ名の変更忘れを疑う
+
+/************ 画面 ************/
+function openClassChangeDialog() {
+  requireAdmin_();
+  const html = HtmlService.createTemplateFromFile('class-change-dialog').evaluate().setWidth(860).setHeight(680);
+  SpreadsheetApp.getUi().showModalDialog(html, 'クラス替え・進級');
+}
+
+/** 在園児の一覧、クラスの候補、途中で止まっている処理 */
+function getClassChangeData() {
+  requireAdmin_();
+  const m = readMasterRows_();
+  const fyNow = currentFiscalYear_();
+  const belongs = readBelongsTable_();
+  const sheetOf = new Map();
+  readInputGrids_().forEach(g => g.rowOf.forEach((rowNum, cid) => { if (!sheetOf.has(cid)) sheetOf.set(cid, g.name); }));
+  const fyClass = (cid, fy) => { const r = belongs.rows.find(x => x.cid === cid && x.fy === fy); return r ? r.cls || '（クラス空欄）' : ''; };
+  const known = m.rows.map(r => r.cls).filter(Boolean);
+  return {
+    fyNow,
+    fyNext: fyNow + 1,
+    midMax: CLASS_CHANGE_MID_MAX,
+    graduateWord: STATUS_GRADUATED,
+    skipWord: CLASS_CHANGE_SKIP,
+    classes: [...new Set(known.concat(Object.keys(ENROLL_CLASS_SHEETS)))].sort((a, b) => a.localeCompare(b, 'ja', { numeric: true })),
+    classSheets: Object.assign({}, ENROLL_CLASS_SHEETS),
+    inputSheets: getInputSheets_().map(sh => sh.getName()),
+    pendingCount: pendingClassChanges_().length,
+    rows: m.rows.filter(r => !r.graduated).map(r => Object.assign(childInfo_(r), {
+      sheet: sheetOf.get(r.cid) || '',
+      classNow: fyClass(r.cid, fyNow),
+      classNext: fyClass(r.cid, fyNow + 1),
+    })),
+  };
+}
+
+/**
+ * request: { mode: 'mid' | 'year', fy, items: [{ cid, to }] }。途中で止まった処理の続きは { mode: 'resume' }。
+ * to はクラス名。年度末では「卒園」「変更しない」も使える。
+ */
+function previewClassChange(request) {
+  requireAdmin_();
+  const p = planClassChange_(request);
+  return {
+    errors: p.errors,
+    warnings: p.warnings,
+    fingerprint: p.fingerprint,
+    canApply: p.errors.length === 0 && p.ops.length > 0,
+    needsRenameOk: p.renameHints.length > 0,
+    renameHints: p.renameHints,
+    resume: p.resume,
+    fy: p.fy,
+    items: p.ops.map(op => ({
+      child_id: op.cid, name: op.name, from: op.from, to: op.to, graduate: op.graduate,
+      fromSheet: op.sources.join('、'), toSheet: op.sheet, moves: op.moves,
+    })),
+    already: p.already,
+    skipped: p.skipped,
+  };
+}
+
+/************ 読み取り ************/
+function readBelongsTable_() {
+  const sh = getSS_().getSheetByName(SHEET_BELONGS);
+  if (!sh) throw new Error('所属_年度シートが見つかりません');
+  const v = sh.getDataRange().getValues();
+  const h = v[0].map(x => String(x).trim());
+  const ci = mustIndex_(h, 'child_id'), fi = mustIndex_(h, 'fy'), ni = mustIndex_(h, 'class');
+  const rows = [];
+  for (let i = 1; i < v.length; i++) {
+    if (isBlankValue_(v[i][ci])) continue;
+    rows.push({ rowNum: i + 1, cid: normalizeId_(v[i][ci]), fy: Number(v[i][fi]), cls: String(v[i][ni] == null ? '' : v[i][ni]).trim() });
+  }
+  return { sh, ci, fi, ni, nameCol: h.indexOf('name'), rows };
+}
+
+/** 対象の入力シートを1枚ずつ読む。rowOf は child_id → 行番号（同じシートに2行あるときは最初の行） */
+function readInputGrids_() {
+  return getInputSheets_().map(sh => {
+    const values = sh.getDataRange().getValues();
+    const h = findHeaderRowIndex_(values);
+    if (h < 0) return null;
+    const header = values[h].map(x => String(x).trim());
+    const childCol = header.indexOf('child_id');
+    const colOf = new Map();
+    header.forEach((name, i) => { if (name && !colOf.has(name)) colOf.set(name, i); });
+    const rowOf = new Map();
+    let last = h + 1;
+    for (let r = h + 1; r < values.length; r++) {
+      if (isBlankValue_(values[r][childCol])) continue;
+      last = r + 1;
+      const cid = normalizeId_(values[r][childCol]);
+      if (!rowOf.has(cid)) rowOf.set(cid, r + 1);
+    }
+    return { sh, name: sh.getName(), values, headerRow: h + 1, header, childCol, colOf, rowOf, last };
+  }).filter(Boolean);
+}
+
+function isEmptyCell_(v) { return v === false || (v !== true && isBlankValue_(v)); }
+function sameCell_(a, b) { return a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : String(a) === String(b); }
+
+/**
+ * src の園児の行のうち、dst へ写す値の一覧（child_id・氏名・クラスは除く）。書き込みはしない。
+ * 写す先の列が無い値、移動先の行に違う値が入っているセルは errors に入れる。
+ */
+function inputRowTransfer_(src, dst, cid) {
+  const cells = [];
+  const missing = [];
+  const conflicts = [];
+  const row = src.values[src.rowOf.get(cid) - 1];
+  const dstRowNum = dst.rowOf.get(cid);
+  row.forEach((v, c) => {
+    if (c === src.childCol || c === 1 || c === 2 || isEmptyCell_(v)) return;
+    const name = src.header[c];
+    const col = name ? dst.colOf.get(name) : undefined;
+    if (col === undefined) { missing.push(name || `${c + 1}列目（見出しなし）`); return; }
+    const cur = dstRowNum ? dst.values[dstRowNum - 1][col] : '';
+    if (!isEmptyCell_(cur) && !sameCell_(cur, v)) { conflicts.push(name); return; }
+    cells.push({ srcCol: c, col, value: v, done: !isEmptyCell_(cur) });
+  });
+  const errors = [];
+  if (missing.length) {
+    errors.push(`移動先「${dst.name}」に、値の入っている列がありません: ${missing.join('、')}` +
+      '（年月の列は「★年度更新管理 → 各クラスに翌年度の列を追加」で、その年度を指定すると足せます）');
+  }
+  if (conflicts.length) errors.push(`「${src.name}」と「${dst.name}」で値が違います: ${conflicts.join('、')}`);
+  return { cells, errors };
+}
+
+/************ 計画（書き込みはしない） ************/
+function planClassChange_(request) {
+  const req = request && typeof request === 'object' ? request : {};
+  const errors = [];
+  const warnings = [];
+  const fyNow = currentFiscalYear_();
+  const resume = req.mode === 'resume';
+  if (!resume && req.mode !== 'mid' && req.mode !== 'year') throw new Error('操作の指定が正しくありません。画面を開き直してください。');
+
+  const pending = pendingClassChanges_();
+  if (resume && !pending.length) throw new Error('途中で止まっている処理はありません。画面を開き直してください。');
+  if (!resume && pending.length) errors.push(`途中で止まったクラス替えがあります（child_id: ${pending.map(x => x.cid).join('、')}）。画面を開き直して、先に続きを済ませてください`);
+
+  let mode, fy, items;
+  if (resume) {
+    mode = pending[0].mode;
+    fy = pending[0].fy;
+    items = pending.map(x => ({ cid: x.cid, to: x.to, from: x.from }));
+  } else {
+    mode = req.mode === 'mid' ? CLASS_CHANGE_MID : CLASS_CHANGE_YEAR;
+    fy = mode === CLASS_CHANGE_MID ? fyNow : Number(req.fy);
+    if (fy !== fyNow && fy !== fyNow + 1) throw new Error(`対象年度は今年度（${fyNow}）か来年度（${fyNow + 1}）で指定してください。`);
+    items = normalizeClassChangeItems_(req.items);
+    if (mode === CLASS_CHANGE_MID && items.length > CLASS_CHANGE_MID_MAX) throw new Error(`年度途中のクラス替えは、一度に ${CLASS_CHANGE_MID_MAX} 名までです。`);
+  }
+
+  const m = readMasterRows_();
+  if (m.idx.cls === -1) throw new Error('園児マスターに「class」列がありません。');
+  if (m.idx.status === -1) throw new Error(`園児マスターに「${COL_STATUS}」列がありません。`);
+  const belongs = readBelongsTable_();
+  const grids = readInputGrids_();
+  const gridOf = new Map(grids.map(g => [g.name, g]));
+  const knownClasses = new Set(m.rows.map(r => r.cls).filter(Boolean));
+  const who = r => `${r.cid} ${normalizeName_(r.name)}`;
+
+  const ops = [];
+  const already = [];
+  const skipped = [];
+  const missingTo = [];
+  const unknownClasses = new Map();
+  const seen = new Set();
+
+  // 年度末は、画面から届かなかった在園児も「指定漏れ」に数える
+  if (!resume && mode === CLASS_CHANGE_YEAR) {
+    const sent = new Set(items.map(x => x.cid));
+    m.rows.forEach(r => { if (!r.graduated && !sent.has(r.cid)) items.push({ cid: r.cid, to: '' }); });
+  }
+
+  items.forEach(item => {
+    if (seen.has(item.cid)) { errors.push(`同じ園児が2回指定されています: ${item.cid}`); return; }
+    seen.add(item.cid);
+    const rows = m.rows.filter(r => r.cid === item.cid);
+    if (rows.length !== 1) {
+      errors.push(rows.length ? `園児マスターの child_id が重複しています: ${item.cid}（${rows.map(r => r.rowNum + '行目').join('、')}）`
+        : `園児マスターにない child_id です: ${item.cid}`);
+      return;
+    }
+    const r = rows[0];
+    const graduate = mode === CLASS_CHANGE_YEAR && item.to === STATUS_GRADUATED;
+    if (r.graduated && !(resume && graduate)) { errors.push(`${who(r)}: すでに「${STATUS_GRADUATED}」になっています`); return; }
+
+    const fyRows = belongs.rows.filter(x => x.cid === r.cid && x.fy === fy);
+    if (fyRows.length > 1) { errors.push(`${who(r)}: 所属_年度に ${fy}年度の行が ${fyRows.length} 行あります（${fyRows.map(x => x.rowNum + '行目').join('、')}）`); return; }
+    const fyRow = fyRows[0];
+
+    if (mode === CLASS_CHANGE_YEAR && fyRow && !(resume && fyRow.cls === item.to)) {
+      // すでに対象年度の行がある園児（来年度の新入園児、進級済みの園児）には何もしない
+      if (item.to && item.to !== CLASS_CHANGE_SKIP && item.to !== fyRow.cls) {
+        errors.push(`${who(r)}: 所属_年度に ${fy}年度の行（${fyRow.cls || 'クラス空欄'}）がすでにあるため、「${item.to}」にできません`);
+      } else {
+        already.push({ child_id: r.cid, name: normalizeName_(r.name), class: r.cls, fyClass: fyRow.cls });
+      }
+      return;
+    }
+    if (!item.to) { missingTo.push(r); return; }
+    if (mode === CLASS_CHANGE_YEAR && item.to === CLASS_CHANGE_SKIP) {
+      skipped.push({ child_id: r.cid, name: normalizeName_(r.name), class: r.cls });
+      return;
+    }
+
+    const op = {
+      cid: r.cid, name: normalizeName_(r.name), rawName: r.name, from: item.from || r.cls, to: item.to, graduate, sheet: '',
+      sources: grids.filter(g => g.rowOf.has(r.cid)).map(g => g.name), moves: false,
+    };
+    if (!graduate) {
+      const sheet = enrollSheetForClass_(item.to);
+      if (!sheet) {
+        errors.push(`${who(r)}: クラス「${item.to}」から入力シートを決められません（組番号は半角数字で、例: ポピー1）`);
+        return;
+      }
+      if (!gridOf.has(sheet)) {
+        errors.push(`${who(r)}: 移動先「${sheet}」が対象の入力シートにありません（タブ名と child_id の見出しを確認してください）`);
+        return;
+      }
+      if (!knownClasses.has(item.to)) unknownClasses.set(item.to, (unknownClasses.get(item.to) || 0) + 1);
+      op.sheet = sheet;
+      op.moves = op.sources.some(n => n !== sheet);
+      op.sources.filter(n => n !== sheet).forEach(n => {
+        inputRowTransfer_(gridOf.get(n), gridOf.get(sheet), r.cid).errors.forEach(e => errors.push(`${who(r)}: ${e}`));
+      });
+      if (mode === CLASS_CHANGE_MID && !resume) {
+        const g = gridOf.get(sheet);
+        const inputCls = g.rowOf.has(r.cid) ? String(g.values[g.rowOf.get(r.cid) - 1][2]).trim() : null;
+        if (r.cls === item.to && fyRow && fyRow.cls === item.to && !op.moves && inputCls === item.to) {
+          errors.push(`${who(r)}: すでに「${item.to}」になっているため、変更するところがありません`);
+          return;
+        }
+        const next = belongs.rows.find(x => x.cid === r.cid && x.fy === fy + 1);
+        if (next) warnings.push(`${who(r)}: 所属_年度に来年度（${fy + 1}）の行（${next.cls}）があります。今回変わるのは今年度の行だけです`);
+      }
+    }
+    ops.push(op);
+  });
+
+  if (missingTo.length) errors.push(`移動先が指定されていない園児が ${missingTo.length} 名います: ${missingTo.map(r => `${who(r)}（${r.cls || 'クラス空欄'}）`).join('、')}`);
+  unknownClasses.forEach((n, cls) => warnings.push(`クラス「${cls}」（${n} 名）は園児マスターにまだ無いクラス名です。打ち間違いでないか確認してください`));
+
+  // 入力シートの重複。再開のときは、写し終えて元の行を消す前の園児が2枚に並んでいるのが正常なので、対象の園児の重複だけは許す
+  const opIds = new Set(ops.map(op => op.cid));
+  if (!resume) {
+    scanInputSheets_(getInputSheets_()).errors.forEach(e => errors.push('入力シート: ' + e));
+  } else {
+    grids.forEach(g => {
+      const count = new Map();
+      g.values.slice(g.headerRow).forEach(v => { if (!isBlankValue_(v[g.childCol])) { const c = normalizeId_(v[g.childCol]); count.set(c, (count.get(c) || 0) + 1); } });
+      count.forEach((n, c) => { if (n > 1 && opIds.has(c)) errors.push(`入力シート: 「${g.name}」に child_id ${c} が ${n} 行あります`); });
+    });
+  }
+
+  // 移動先で新しく使う行が空いているか
+  const newRows = new Map();
+  ops.forEach(op => { if (op.sheet && !gridOf.get(op.sheet).rowOf.has(op.cid)) newRows.set(op.sheet, (newRows.get(op.sheet) || 0) + 1); });
+  newRows.forEach((n, name) => {
+    const g = gridOf.get(name);
+    if (g.values.slice(g.last, g.last + n).some(row => row.some(v => !isEmptyCell_(v)))) {
+      errors.push(`「${name}」の最後の園児の下（${g.last + 1}〜${g.last + n}行目）に何か入力されているため、行を追加できません`);
+    }
+  });
+
+  // ほかの処理が途中の園児は動かさない
+  let unfinished = [];
+  try { unfinished = pendingEnrollRows_(); } catch (e) { errors.push(e.message); }
+  unfinished.forEach(r => {
+    if (r.recordedCid && opIds.has(normalizeId_(r.recordedCid))) errors.push(`${normalizeId_(r.recordedCid)}: ${SHEET_ENROLL} ${r.rowNum}行目の登録が終わっていません。先に登録を済ませてください`);
+  });
+  pendingGradDeleteIds_().forEach(cid => { if (opIds.has(cid)) errors.push(`${cid}: 卒園児の記録の削除が途中で止まっています。先に「🎓 卒園児」で済ませてください`); });
+
+  // 書き込めないシートがあると途中で止まるので、始める前に確かめる
+  const touched = new Set(ops.length ? [m.sh] : []);
+  if (ops.some(op => !op.graduate)) touched.add(belongs.sh);
+  ops.forEach(op => { if (op.sheet) [op.sheet, ...op.sources].forEach(n => touched.add(gridOf.get(n).sh)); });
+  touched.forEach(sh => { if (!canEditSheet_(sh)) errors.push(`「${sh.getName()}」は保護されていて、このアカウントでは書き込めません`); });
+
+  const renameHints = [];
+  if (!resume && mode === CLASS_CHANGE_YEAR) {
+    grids.forEach(g => {
+      const here = ops.filter(op => !op.graduate && op.sources.indexOf(g.name) !== -1);
+      const dest = new Map();
+      here.forEach(op => { if (op.moves) dest.set(op.sheet, (dest.get(op.sheet) || 0) + 1); });
+      dest.forEach((n, to) => {
+        if (n >= CLASS_CHANGE_RENAME_HINT && n * 2 > here.length) renameHints.push(`「${g.name}」の ${here.length} 名のうち ${n} 名の行を「${to}」へ移します。タブ名の変更がまだではありませんか`);
+      });
+    });
+    const lacking = grids.filter(g => !g.colOf.has(`${fy}-04_h`)).map(g => g.name);
+    if (lacking.length) warnings.push(`${fy}年度の列がまだ無い入力シートがあります: ${lacking.join('、')}（「★年度更新管理 → 各クラスに翌年度の列を追加」で足せます）`);
+    if (fy > fyNow) {
+      const noNow = ops.filter(op => !belongs.rows.some(x => x.cid === op.cid && x.fy === fyNow)).length;
+      if (noNow * 2 > ops.length) warnings.push(`今年度（${fyNow}）の所属がまだ無い園児が ${noNow} 名います。${fyNow}年度への進級をするつもりなら、対象年度を ${fyNow} にしてください`);
+    }
+    if (skipped.length) warnings.push(`「${CLASS_CHANGE_SKIP}」の ${skipped.length} 名には、${fy}年度の所属を作りません`);
+  }
+
+  const fingerprint = sha256Hex_({
+    kind: 'classChange', mode, fy, resume,
+    ops: ops.map(op => [op.cid, op.from, op.to, op.sheet, op.sources]),
+    master: m.rows.map(r => [r.rowNum, r.cid, r.name, r.cls, r.graduated]),
+    belongs: belongs.rows.map(r => [r.rowNum, r.cid, r.fy, r.cls]),
+    inputs: grids.map(g => [g.name, g.header, [...g.rowOf].map(([cid, n]) => [cid, n, opIds.has(cid) ? g.values[n - 1] : null])]),
+  });
+  return { errors, warnings, renameHints, mode, fy, resume, ops, already, skipped, fingerprint };
+}
+
+/** 画面から届いた { cid, to } を確かめる。形が正しくなければ止める */
+function normalizeClassChangeItems_(items) {
+  if (!Array.isArray(items) || items.length === 0) throw new Error('園児が選ばれていません。');
+  return items.map(x => {
+    const o = x && typeof x === 'object' ? x : {};
+    const cid = typeof o.cid === 'string' || typeof o.cid === 'number' ? String(o.cid).trim() : '';
+    if (!cid) throw new Error('child_id の指定が正しくありません。画面を開き直してください。');
+    return { cid: normalizeId_(cid), to: typeof o.to === 'string' ? o.to.trim().slice(0, 50) : '' };
+  });
+}
+
+/************ 実行（書き込み） ************/
+/** renameOk: タブ名の変更忘れの確認（needsRenameOk）に、画面で「済んでいる」と答えたか */
+function applyClassChange(fingerprint, request, renameOk) {
+  requireAdmin_();
+  return withDocumentLock_(() => {
+    const p = planClassChange_(request);
+    if (p.errors.length) throw new Error('エラーがあるため実行しませんでした。\n' + formatErrorList_(p.errors));
+    if (p.fingerprint !== fingerprint) throw new Error('確認した後にシートの内容が変更されました。何も書き込んでいません。もう一度確認からやり直してください。');
+    if (!p.ops.length) throw new Error('変更する園児がいません。');
+    if (p.renameHints.length && renameOk !== true) throw new Error('入力シートのタブ名の変更が済んでいるか、確認画面でチェックしてください。何も書き込んでいません。');
+
+    if (!p.resume) startClassChangeLog_(p);
+    SpreadsheetApp.flush();
+    const stay = p.ops.filter(op => !op.graduate);
+    try {
+      writeClassChangeBelongs_(stay, p.fy, p.mode);
+      SpreadsheetApp.flush();
+      moveInputRows_(stay);
+      writeClassChangeMaster_(p.ops);
+      SpreadsheetApp.flush();
+      finishClassChangeLog_();
+      SpreadsheetApp.flush();
+    } catch (e) {
+      throw new Error(`処理の途中で止まりました。原因を直してから「★年度更新管理 → クラス替え・進級」を開くと、同じ園児の続きから再開できます。\n${e.message}`);
+    }
+
+    const moved = p.ops.filter(op => op.moves).length;
+    const grads = p.ops.length - stay.length;
+    const lines = [];
+    if (stay.length) lines.push(p.mode === CLASS_CHANGE_MID ? `${stay.length} 名のクラスを変更しました。` : `${stay.length} 名を ${p.fy}年度のクラスに進級しました。`);
+    if (grads) lines.push(`${grads} 名を「${STATUS_GRADUATED}」にしました（記録は残っています）。`);
+    if (moved) lines.push(`${moved} 名の行を、新しいクラスの入力シートへ移しました。`);
+    return { message: lines.join('\n') + inputFilterNotice_([...new Set(stay.map(op => op.sheet))]) };
+  });
+}
+
+/** 所属_年度: 対象年度の行が無ければ追加する。ある場合、年度途中はクラスを書き換え、年度末は上書きしない */
+function writeClassChangeBelongs_(ops, fy, mode) {
+  const b = readBelongsTable_();
+  const current = new Map(b.rows.filter(r => r.fy === fy).map(r => [r.cid, r]));
+  const change = new Map();
+  const add = [];
+  ops.forEach(op => {
+    const r = current.get(op.cid);
+    if (!r) add.push(op);
+    else if (r.cls !== op.to) {
+      if (mode !== CLASS_CHANGE_MID) throw new Error(`所属_年度 ${r.rowNum}行目に、${op.cid} の ${fy}年度の行（${r.cls}）がすでにあります`);
+      change.set(r.rowNum, op.to);
+    }
+  });
+  writeColumnCells_(b.sh, b.ni + 1, change);
+  if (!add.length) return;
+  const first = b.sh.getLastRow() + 1;
+  const lack = first + add.length - 1 - b.sh.getMaxRows();
+  if (lack > 0) b.sh.insertRowsAfter(b.sh.getMaxRows(), lack);
+  b.sh.getRange(first, b.ci + 1, add.length, 1).setNumberFormat('@');
+  // 1回で書く（途中で止まって、年度やクラスの無い行が残らないように）
+  // name 列があれば氏名も入れる。数式で出している列なら触らない（値を入れると配列数式が壊れるため）
+  const hasName = b.nameCol !== -1 && !b.sh.getRange(1, b.nameCol + 1, first - 1, 1).getFormulas().some(([f]) => f);
+  const width = Math.max(b.ci, b.fi, b.ni, hasName ? b.nameCol : -1) + 1;
+  b.sh.getRange(first, 1, add.length, width).setValues(add.map(op => {
+    const out = new Array(width).fill('');
+    out[b.ci] = op.cid; out[b.fi] = fy; out[b.ni] = op.to;
+    if (hasName) out[b.nameCol] = op.rawName;
+    return out;
+  }));
+}
+
+/**
+ * 入力シート: 移動先に行が無ければ追加し、元の行の値をすべて写す。
+ * 書き込みを確定させてから読み直し、全部の値が写っていることを確かめたあとで元の行を消す。
+ */
+function moveInputRows_(ops) {
+  const load = () => new Map(readInputGrids_().map(g => [g.name, g]));
+  const transfers = (grids, op) => [...grids.values()].filter(g => g.name !== op.sheet && g.rowOf.has(op.cid)).map(src => {
+    const t = inputRowTransfer_(src, grids.get(op.sheet), op.cid);
+    if (t.errors.length) throw new Error(`${op.cid}: ${t.errors.join('、')}`);
+    return { src, cells: t.cells };
+  });
+
+  let grids = load();
+  ops.forEach(op => {
+    const dst = grids.get(op.sheet);
+    if (!dst) throw new Error(`入力シート「${op.sheet}」が見つかりません`);
+    const list = transfers(grids, op);
+    let rowNum = dst.rowOf.get(op.cid);
+    if (!rowNum) {
+      rowNum = ++dst.last;
+      if (rowNum > dst.sh.getMaxRows()) dst.sh.insertRowsAfter(dst.sh.getMaxRows(), 1);
+      // A〜C列は1回で書く（途中で止まって、child_id だけの行が残らないように）
+      dst.sh.getRange(rowNum, 1).setNumberFormat('@');
+      dst.sh.getRange(rowNum, 1, 1, 3).setValues([[op.cid, op.rawName, op.to]]);
+    }
+    list.forEach(({ src, cells }) => {
+      const notes = src.sh.getRange(src.rowOf.get(op.cid), 1, 1, src.header.length).getNotes()[0];
+      cells.forEach(c => {
+        if (!c.done) dst.sh.getRange(rowNum, c.col + 1).setValue(c.value);
+        if (notes[c.srcCol]) dst.sh.getRange(rowNum, c.col + 1).setNote(notes[c.srcCol]);
+      });
+    });
+  });
+  SpreadsheetApp.flush();
+
+  grids = load();
+  const remove = new Map(); // 元のシート名 → 消す child_id
+  const classCells = new Map();
+  ops.forEach(op => {
+    const dst = grids.get(op.sheet);
+    const rowNum = dst.rowOf.get(op.cid);
+    if (!rowNum) throw new Error(`「${op.sheet}」に ${op.cid} の行を追加できませんでした`);
+    transfers(grids, op).forEach(({ src, cells }) => {
+      if (cells.some(c => !c.done)) throw new Error(`${op.cid}: 「${op.sheet}」に写せていない値があるため、「${src.name}」の行は消していません`);
+      if (!remove.has(src.name)) remove.set(src.name, new Set());
+      remove.get(src.name).add(op.cid);
+    });
+    if (String(dst.values[rowNum - 1][2]).trim() !== op.to) {
+      if (!classCells.has(op.sheet)) classCells.set(op.sheet, new Map());
+      classCells.get(op.sheet).set(rowNum, op.to);
+    }
+  });
+  // クラス欄（C列）は、行を消して番号がずれる前に揃える
+  classCells.forEach((cells, name) => writeColumnCells_(grids.get(name).sh, 3, cells));
+  remove.forEach((ids, name) => {
+    const g = grids.get(name);
+    deleteRowsByCid_({ kind: 'input', sh: g.sh, headerRow: g.headerRow, col: g.childCol }, ids);
+  });
+}
+
+/** 園児マスター: 進級・クラス替えは「class」、卒園は「在園／卒園」だけを書く */
+function writeClassChangeMaster_(ops) {
+  const m = readMasterRows_();
+  const byCid = new Map(m.rows.map(r => [r.cid, r]));
+  const cls = new Map(), status = new Map();
+  ops.forEach(op => {
+    const r = byCid.get(op.cid);
+    if (!r) throw new Error(`園児マスターに ${op.cid} の行がありません`);
+    if (op.graduate) { if (!r.graduated) status.set(r.rowNum, STATUS_GRADUATED); }
+    else if (r.cls !== op.to) cls.set(r.rowNum, op.to);
+  });
+  [m.idx.cls, m.idx.status].forEach(i => { if (isProtectedHeader_(m.header[i])) throw new Error(`「${m.header[i]}」は書き込まない列です`); });
+  writeColumnCells_(m.sh, m.idx.cls + 1, cls);
+  writeColumnCells_(m.sh, m.idx.status + 1, status);
+}
+
+/** 1つの列の、指定した行だけに書く（cells: 行番号 → 値）。連続する行はまとめて書く */
+function writeColumnCells_(sh, col, cells) {
+  const groups = [];
+  [...cells.keys()].sort((a, b) => a - b).forEach(r => {
+    const g = groups[groups.length - 1];
+    if (g && g.start + g.values.length === r) g.values.push([cells.get(r)]);
+    else groups.push({ start: r, values: [[cells.get(r)]] });
+  });
+  groups.forEach(g => sh.getRange(g.start, col, g.values.length, 1).setValues(g.values));
+}
+
+/************ ログ ************/
+function readClassChangeLog_() {
+  const sh = getSS_().getSheetByName(SHEET_CLASS_CHANGE_LOG);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 6).getValues()
+    .map(([cid, mode, fy, from, to, status], i) => ({
+      rowNum: i + 2, blank: isBlankValue_(cid), cid: normalizeId_(cid), mode: String(mode).trim(), fy: Number(fy),
+      from: String(from).trim(), to: String(to).trim(), status: String(status).trim(),
+    }))
+    .filter(r => !r.blank);
+}
+
+function pendingClassChanges_() { return readClassChangeLog_().filter(r => r.status === CLASS_CHANGE_IN_PROGRESS); }
+
+function startClassChangeLog_(p) {
+  const ss = getSS_();
+  const sh = ss.getSheetByName(SHEET_CLASS_CHANGE_LOG) || ss.insertSheet(SHEET_CLASS_CHANGE_LOG);
+  const width = CLASS_CHANGE_LOG_HEADERS.length;
+  if (sh.getLastRow() < 1) { sh.getRange(1, 1, 1, width).setValues([CLASS_CHANGE_LOG_HEADERS]); sh.setFrozenRows(1); }
+  const first = sh.getLastRow() + 1;
+  const lack = first + p.ops.length - 1 - sh.getMaxRows();
+  if (lack > 0) sh.insertRowsAfter(sh.getMaxRows(), lack);
+  const at = gradDeleteNow_();
+  const range = sh.getRange(first, 1, p.ops.length, width);
+  range.setNumberFormat('@');
+  range.setValues(p.ops.map(op => [op.cid, p.mode, String(p.fy), op.from, op.to, CLASS_CHANGE_IN_PROGRESS, at, '']));
+}
+
+function finishClassChangeLog_() {
+  const sh = getSS_().getSheetByName(SHEET_CLASS_CHANGE_LOG);
+  const at = gradDeleteNow_();
+  const rows = pendingClassChanges_().map(r => r.rowNum);
+  writeColumnCells_(sh, 8, new Map(rows.map(n => [n, at])));
+  writeColumnCells_(sh, 6, new Map(rows.map(n => [n, CLASS_CHANGE_DONE])));
+}

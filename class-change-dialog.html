@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; font-size: 13px; color: #222; margin: 0; padding: 0; background: #faf8f4; }
+  .top { position: sticky; top: 0; z-index: 2; background: #faf8f4; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; }
+  .toolbar { background: #5a7a6a; }
+  .toolbar .count { color: #fff; flex: 1; text-align: center; font-weight: bold; }
+  button { font-size: 13px; padding: 5px 12px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; }
+  button:disabled { color: #aaa; cursor: default; }
+  .toolbar button { border-color: #fff; }
+  .toolbar button.tab { background: transparent; color: #fff; }
+  .toolbar button.tab.on { background: #fff; color: #2e7d52; font-weight: bold; }
+  .primary { background: #2e7d52; color: #fff; border-color: #2e7d52 !important; }
+  .primary:hover:not(:disabled) { background: #1e6040; }
+  .primary:disabled { background: #9dbfac; border-color: #9dbfac !important; color: #fff; }
+  .link { border: none; background: none; color: #2e7d52; padding: 0 2px; text-decoration: underline; font-size: 12px; }
+  input[type=search] { flex: 1; min-width: 180px; font-size: 13px; padding: 5px 8px; border: 1px solid #ccc; border-radius: 4px; }
+  select, input[type=text] { font-size: 13px; padding: 5px 6px; border: 1px solid #ccc; border-radius: 4px; background: #fff; }
+  input.to { width: 130px; }
+  input.bad { border-color: #b00020; background: #fff6f7; }
+  .msg { padding: 6px 12px; font-size: 12px; white-space: pre-line; line-height: 1.6; }
+  .errors { color: #b00020; }
+  .warnings { color: #8a5a00; }
+  .okbox { background: #e8f0ec; border-left: 4px solid #2e7d52; margin: 8px 12px; padding: 8px 12px; white-space: pre-line; line-height: 1.6; }
+  .box { background: #fff; border: 1px solid #dfe6e1; border-radius: 6px; padding: 8px 12px; margin: 8px 12px; line-height: 1.6; }
+  .box h3 { font-size: 12px; margin: 0 0 4px; color: #5a7a6a; }
+  .box.errors h3 { color: #b00020; }
+  .box.warnings h3 { color: #8a5a00; }
+  .box label { display: block; margin-top: 6px; font-weight: bold; }
+  ul, ol { margin: 2px 0; padding-left: 20px; }
+  table { border-collapse: collapse; width: 100%; background: #fff; }
+  th { background: #e8f0ec; text-align: left; font-weight: normal; color: #555; font-size: 12px; padding: 4px 8px; white-space: nowrap; }
+  td { padding: 4px 8px; border-bottom: 1px solid #f0f0f0; }
+  tr.row { cursor: pointer; }
+  tr.row:hover td { background: #f8f9fa; }
+  tr.sel td { background: #d0e8f8 !important; }
+  td.c { width: 28px; text-align: center; color: #378add; font-weight: bold; }
+  .sub { color: #777; font-size: 11px; margin-left: 4px; }
+  .hint { font-size: 11px; color: #777; }
+  .hint.bad { color: #b00020; }
+  .group { background: #fff; border: 1px solid #dfe6e1; border-radius: 6px; margin: 8px 12px; overflow: hidden; }
+  .group .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; background: #e8f0ec; }
+  .group .head b { min-width: 110px; }
+  .group .head .state { flex: 1; font-size: 12px; color: #555; }
+  .group .head .state.bad { color: #b00020; }
+  .empty { padding: 24px; text-align: center; color: #888; }
+  .foot { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 12px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="bar toolbar">
+    <button id="tabMid" class="tab on">年度途中のクラス替え</button>
+    <button id="tabYear" class="tab">年度末の進級</button>
+    <span class="count" id="count"></span>
+    <button id="checkBtn" class="primary" disabled>確認する</button>
+  </div>
+  <div class="bar" id="midBar"><input id="q" type="search" placeholder="氏名・クラス・child_id で検索して、クリックで選ぶ"></div>
+  <div class="bar hidden" id="yearBar"><span>対象年度</span><select id="fy"></select></div>
+  <div id="msgs"></div>
+</div>
+<div id="main"><div class="empty">読み込み中…</div></div>
+<div class="foot" id="foot"></div>
+<datalist id="midClasses"></datalist>
+<datalist id="yearClasses"></datalist>
+
+<script>
+  // サーバーから届くのは child_id / 氏名 / クラス / 生年月日 / 入力シート名 / 年度ごとのクラスだけ（token などは届かない）。
+  // 画面に出す文字はすべて textContent で入れる（HTML として埋め込まない）。
+  const NOISE_RE = /[\s\u200B-\u200F\uFEFF]+/g;
+  let data = null;
+  let mode = 'mid';             // mid / year
+  let step = 'loading';         // loading / form / confirm / busy / done
+  let midTo = new Map();        // 年度途中: 選んだ園児の child_id → 移動先
+  let groupTo = new Map();      // 年度末: 元クラス → 一括の移動先
+  let ownTo = new Map();        // 年度末: 個別に変えた園児の child_id → 移動先
+  let open = new Set();         // 年度末: 園児の一覧を開いている元クラス
+  let preview = null;
+  let request = null;
+
+  const $ = id => document.getElementById(id);
+  function el(tag, text, cls) {
+    const e = document.createElement(tag);
+    if (text != null) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+  }
+  function option(value, text) { const o = el('option', text); o.value = value; return o; }
+  function button(text, cls, onClick) { const b = el('button', text, cls); b.addEventListener('click', onClick); return b; }
+  function errText(err) { return 'エラー: ' + (err && err.message ? err.message : err); }
+  function showMsg(text, cls) {
+    $('msgs').textContent = '';
+    if (text) $('msgs').appendChild(el('div', text, 'msg ' + (cls || '')));
+    window.scrollTo(0, 0);
+  }
+  function tableOf(headers) {
+    const t = el('table'), tr = el('tr');
+    headers.forEach(h => tr.appendChild(el('th', h)));
+    t.appendChild(tr);
+    return t;
+  }
+  function box(title, items, cls) {
+    const b = el('div', null, 'box ' + (cls || ''));
+    b.appendChild(el('h3', title));
+    const ul = el('ul');
+    items.forEach(t => ul.appendChild(el('li', t)));
+    b.appendChild(ul);
+    return b;
+  }
+  function nameCell(r) {
+    const td = el('td');
+    td.appendChild(el('span', r.name || '（氏名なし）'));
+    td.appendChild(el('span', r.child_id, 'sub'));
+    return td;
+  }
+
+  // ---- 移動先の簡易チェック（最終的な確認はサーバーで行う。振り分けは enrollSheetForClass_ と同じ規則） ----
+  function sheetForClass(cls) {
+    const has = k => Object.prototype.hasOwnProperty.call(data.classSheets, k);
+    if (has(cls)) return data.classSheets[cls];
+    const base = cls.replace(/[0-9]+$/, '');
+    return base !== cls && base !== '' && has(base) ? data.classSheets[base] : null;
+  }
+  function judge(to, sheet) {
+    if (!to) return { bad: true, text: '移動先が未指定です' };
+    if (mode === 'year' && to === data.graduateWord) return { text: '卒園にします' };
+    if (mode === 'year' && to === data.skipWord) return { text: '何も変更しません' };
+    const s = sheetForClass(to);
+    if (!s) return { bad: true, text: '入力シートを決められません（例: ポピー1）' };
+    if (data.inputSheets.indexOf(s) === -1) return { bad: true, text: '「' + s + '」がありません' };
+    return { text: s === sheet ? '入力シートはそのまま' : '→ ' + s };
+  }
+  function toInput(value, listId, placeholder, onInput) {
+    const i = el('input', null, 'to');
+    i.type = 'text'; i.value = value; i.placeholder = placeholder;
+    i.setAttribute('list', listId);
+    i.addEventListener('input', () => onInput(i.value.trim()));
+    return i;
+  }
+  function paint(input, hint, j) {
+    input.classList.toggle('bad', !!j.bad);
+    hint.textContent = j.text;
+    hint.className = 'hint' + (j.bad ? ' bad' : '');
+  }
+
+  // ---- 年度途中 ----
+  function renderMid() {
+    const main = $('main');
+    main.textContent = '';
+    if (midTo.size) {
+      const g = el('div', null, 'group');
+      const t = tableOf(['選んだ園児', '今のクラス', '移動先クラス', '', '']);
+      data.rows.filter(r => midTo.has(r.child_id)).forEach(r => {
+        const tr = el('tr'), td = el('td'), hint = el('td');
+        const input = toInput(midTo.get(r.child_id), 'midClasses', '例: ポピー1', v => { midTo.set(r.child_id, v); paint(input, hint, judge(v, r.sheet)); refresh(); });
+        td.appendChild(input);
+        const del = el('td');
+        del.appendChild(button('外す', 'link', () => { midTo.delete(r.child_id); renderMid(); }));
+        [nameCell(r), el('td', r.class || '—'), td, hint, del].forEach(x => tr.appendChild(x));
+        paint(input, hint, judge(midTo.get(r.child_id), r.sheet));
+        t.appendChild(tr);
+      });
+      g.appendChild(t);
+      main.appendChild(g);
+    }
+    const list = el('div'); list.id = 'midList';
+    main.appendChild(list);
+    renderMidList();
+    refresh();
+  }
+  function renderMidList() {
+    const list = $('midList');
+    list.textContent = '';
+    const q = $('q').value.replace(NOISE_RE, '').toLowerCase();
+    const rows = data.rows.filter(r => !q || [r.name, r.class, r.child_id].some(s => String(s).replace(NOISE_RE, '').toLowerCase().indexOf(q) !== -1));
+    if (!rows.length) { list.appendChild(el('div', '該当する在園児はいません', 'empty')); return; }
+    const t = tableOf(['', '氏名', '今のクラス', '入力シート', '生年月日']);
+    rows.forEach(r => {
+      const on = midTo.has(r.child_id);
+      const tr = el('tr', null, 'row' + (on ? ' sel' : ''));
+      tr.appendChild(el('td', on ? '✓' : '', 'c'));
+      tr.appendChild(nameCell(r));
+      [r.class || '—', r.sheet || '（行なし）', r.birthday || '—'].forEach(v => tr.appendChild(el('td', v)));
+      tr.addEventListener('click', () => {
+        if (on) midTo.delete(r.child_id);
+        else if (midTo.size >= data.midMax) { showMsg('一度に変更できるのは ' + data.midMax + '名までです。', 'errors'); return; }
+        else midTo.set(r.child_id, '');
+        showMsg('');
+        renderMid();
+      });
+      t.appendChild(tr);
+    });
+    list.appendChild(t);
+  }
+
+  // ---- 年度末 ----
+  function doneClass(r) { return Number($('fy').value) === data.fyNow ? r.classNow : r.classNext; }
+  function destOf(r) { return ownTo.has(r.child_id) ? ownTo.get(r.child_id) : (groupTo.get(r.class) || ''); }
+  function renderYear() {
+    const main = $('main');
+    main.textContent = '';
+    const fy = $('fy').value;
+    const guide = el('div', null, 'box');
+    guide.appendChild(el('h3', '進める順番'));
+    const ol = el('ol');
+    ['「各クラスに翌年度の列を追加」で ' + fy + '年度の列を足す',
+      '入力シートのタブ名を ' + fy + '年度のクラス名に変える（卒園するクラスのタブを先に別の名前にする）',
+      'この画面を開き直して進級する（シートが変わる園児の行だけが移ります）'].forEach(t => ol.appendChild(el('li', t)));
+    guide.appendChild(ol);
+    main.appendChild(guide);
+
+    const groups = new Map();
+    data.rows.forEach(r => { if (!groups.has(r.class)) groups.set(r.class, []); groups.get(r.class).push(r); });
+    [...groups.keys()].sort((a, b) => a.localeCompare(b, 'ja', { numeric: true })).forEach(cls => main.appendChild(groupCard(cls, groups.get(cls))));
+    if (!data.rows.length) main.appendChild(el('div', '在園児がいません', 'empty'));
+    refresh();
+  }
+  function groupCard(cls, rows) {
+    const todo = rows.filter(r => !doneClass(r));
+    const g = el('div', null, 'group');
+    const head = el('div', null, 'head');
+    head.appendChild(el('b', (cls || '（クラス空欄）') + '　' + rows.length + '名'));
+    const state = el('span', null, 'state');
+    const body = el('div');
+    const update = () => {
+      const own = todo.filter(r => ownTo.has(r.child_id)).length;
+      const bad = todo.filter(r => judge(destOf(r), r.sheet).bad).length;
+      const done = rows.length - todo.length;
+      const parts = [];
+      if (bad) parts.push('未指定・誤り ' + bad + '名');
+      if (own) parts.push('個別に変更 ' + own + '名');
+      if (done) parts.push('所属が登録済み ' + done + '名');
+      state.textContent = parts.join('・');
+      state.classList.toggle('bad', bad > 0);
+    };
+    if (todo.length) {
+      head.appendChild(el('span', '→'));
+      const input = toInput(groupTo.get(cls) || '', 'yearClasses', 'クラス / 卒園', v => { groupTo.set(cls, v); drawBody(); update(); refresh(); });
+      head.appendChild(input);
+    }
+    head.appendChild(state);
+    const toggle = button(open.has(cls) ? '閉じる' : '園児ごとに見る', 'link', () => {
+      if (open.has(cls)) open.delete(cls); else open.add(cls);
+      toggle.textContent = open.has(cls) ? '閉じる' : '園児ごとに見る';
+      drawBody();
+    });
+    head.appendChild(toggle);
+    function drawBody() {
+      body.textContent = '';
+      if (!open.has(cls)) return;
+      const t = tableOf(['氏名', '生年月日', '今の入力シート', '移動先', '']);
+      rows.forEach(r => {
+        const tr = el('tr'), td = el('td'), hint = el('td');
+        [nameCell(r), el('td', r.birthday || '—'), el('td', r.sheet || '（行なし）'), td, hint].forEach(x => tr.appendChild(x));
+        if (doneClass(r)) {
+          td.textContent = doneClass(r);
+          hint.textContent = '所属が登録済みのため対象外'; hint.className = 'hint';
+        } else {
+          const input = toInput(destOf(r), 'yearClasses', 'クラス / 卒園', v => {
+            if (v === (groupTo.get(cls) || '')) ownTo.delete(r.child_id); else ownTo.set(r.child_id, v);
+            paint(input, hint, judge(v, r.sheet)); update(); refresh();
+          });
+          td.appendChild(input);
+          paint(input, hint, judge(destOf(r), r.sheet));
+        }
+        t.appendChild(tr);
+      });
+      body.appendChild(t);
+    }
+    drawBody();
+    update();
+    g.appendChild(head);
+    g.appendChild(body);
+    return g;
+  }
+
+  // ---- 共通 ----
+  function yearTodo() { return data.rows.filter(r => !doneClass(r)); }
+  function refresh() {
+    const form = step === 'form';
+    $('tabMid').disabled = $('tabYear').disabled = !(form || step === 'done');
+    $('tabMid').classList.toggle('on', mode === 'mid');
+    $('tabYear').classList.toggle('on', mode === 'year');
+    $('midBar').classList.toggle('hidden', !form || mode !== 'mid');
+    $('yearBar').classList.toggle('hidden', !form || mode !== 'year');
+    let ready = false, text = '';
+    if (form && mode === 'mid') {
+      const rows = data.rows.filter(r => midTo.has(r.child_id));
+      ready = rows.length > 0 && rows.every(r => !judge(midTo.get(r.child_id), r.sheet).bad);
+      text = '選択中: ' + rows.length + '名';
+    } else if (form) {
+      // 指定漏れは確認画面でも一覧に出すので、ここでは止めない
+      const todo = yearTodo();
+      const bad = todo.filter(r => judge(destOf(r), r.sheet).bad).length;
+      ready = todo.length > 0;
+      text = '対象: ' + todo.length + '名' + (bad ? '（未指定・誤り ' + bad + '名）' : '');
+    }
+    $('count').textContent = text;
+    $('checkBtn').disabled = !ready;
+  }
+  function renderForm() {
+    step = 'form';
+    preview = null;
+    if (mode === 'mid') renderMid(); else renderYear();
+    renderFoot();
+  }
+
+  // ---- 確認 ----
+  function renderConfirm() {
+    const main = $('main');
+    main.textContent = '';
+    const p = preview;
+    if (p.resume) main.appendChild(el('div', '前回の処理が途中で止まっています。同じ園児の続きから再開します。', 'msg warnings'));
+    if (p.errors.length) main.appendChild(box('エラー（このままでは実行できません。' + p.errors.length + '件）', p.errors, 'errors'));
+    if (p.needsRenameOk) {
+      const b = box('タブ名の変更を確認してください', p.renameHints, 'warnings');
+      const label = el('label'), c = el('input');
+      c.type = 'checkbox'; c.id = 'renameOk';
+      c.addEventListener('change', () => { $('goBtn').disabled = !p.canApply || !c.checked; });
+      label.appendChild(c);
+      label.appendChild(el('span', ' タブ名の変更は済んでいて、この園児たちの行を移してよい'));
+      b.appendChild(label);
+      main.appendChild(b);
+    }
+    if (p.warnings.length) main.appendChild(box('注意', p.warnings, 'warnings'));
+
+    const stay = p.items.filter(i => !i.graduate), grads = p.items.filter(i => i.graduate), moves = p.items.filter(i => i.moves);
+    if (mode === 'year' && stay.length) {
+      const sum = new Map();
+      p.items.forEach(i => { const k = JSON.stringify([i.from, i.to]); sum.set(k, (sum.get(k) || 0) + 1); });
+      const g = el('div', null, 'group'), t = tableOf([p.fy + '年度への進級（元クラス）', '移動先', '人数']);
+      sum.forEach((n, k) => { const [from, to] = JSON.parse(k), tr = el('tr'); [from || '（クラス空欄）', to, n + '名'].forEach(v => tr.appendChild(el('td', v))); t.appendChild(tr); });
+      g.appendChild(t);
+      main.appendChild(g);
+    }
+    if (mode === 'year' && grads.length) main.appendChild(box('卒園にする園児（' + grads.length + '名）。記録は消えません', grads.map(i => i.name + '（' + i.child_id + '・' + i.from + '）')));
+    const detail = mode === 'year' ? moves : p.items;
+    if (detail.length) {
+      if (mode === 'year') main.appendChild(el('div', '入力シートの行を移す園児（' + moves.length + '名）。全部の月の記録ごと移します', 'msg'));
+      const g = el('div', null, 'group'), t = tableOf(['氏名', 'クラス', '入力シート']);
+      detail.forEach(i => {
+        const tr = el('tr');
+        tr.appendChild(nameCell(i));
+        tr.appendChild(el('td', (i.from || '—') + ' → ' + i.to));
+        tr.appendChild(el('td', i.moves ? i.fromSheet + ' → ' + i.toSheet + '（記録ごと移します）' : !i.fromSheet && i.toSheet ? i.toSheet + '（行を追加します）' : i.toSheet ? i.toSheet + '（そのまま）' : '—'));
+        t.appendChild(tr);
+      });
+      g.appendChild(t);
+      main.appendChild(g);
+    }
+    if (p.already.length) main.appendChild(box('すでに ' + p.fy + '年度の所属がある園児（' + p.already.length + '名）。何もしません', p.already.map(i => i.name + '（' + i.child_id + '・' + (i.fyClass || 'クラス空欄') + '）')));
+    if (p.skipped.length) main.appendChild(box('「' + data.skipWord + '」を選んだ園児（' + p.skipped.length + '名）', p.skipped.map(i => i.name + '（' + i.child_id + '・' + i.class + '）')));
+    if (!p.items.length && !p.errors.length) main.appendChild(el('div', '変更する園児がいません', 'empty'));
+    refresh();
+    renderFoot();
+  }
+
+  function renderFoot() {
+    const foot = $('foot');
+    foot.textContent = '';
+    if (step === 'confirm') {
+      if (!preview.resume) foot.appendChild(button('戻って直す', '', () => { showMsg(''); renderForm(); }));
+      const go = button(preview.resume ? '続きから実行する' : preview.items.length + '名を変更する', 'primary', apply);
+      go.id = 'goBtn';
+      go.disabled = !preview.canApply || preview.needsRenameOk;
+      foot.appendChild(go);
+    }
+    if (step === 'done') foot.appendChild(button('続けて操作する', '', () => load()));
+    foot.appendChild(button('閉じる', '', () => google.script.host.close()));
+  }
+
+  // ---- サーバー呼び出し ----
+  function check(req) {
+    request = req;
+    step = 'busy';
+    refresh();
+    showMsg('確認中…');
+    google.script.run
+      .withSuccessHandler(res => { preview = res; step = 'confirm'; showMsg(''); renderConfirm(); })
+      .withFailureHandler(err => { if (req.mode === 'resume') { load(errText(err)); return; } renderForm(); showMsg(errText(err), 'errors'); })
+      .previewClassChange(req);
+  }
+  function apply() {
+    if (step !== 'confirm' || !preview.canApply) return;
+    const ok = !!($('renameOk') && $('renameOk').checked);
+    step = 'busy';
+    document.querySelectorAll('#foot button, #renameOk').forEach(b => { b.disabled = true; });
+    showMsg('書き込み中…（閉じずにお待ちください。人数が多いと数分かかります）');
+    google.script.run
+      .withSuccessHandler(res => {
+        step = 'done';
+        midTo = new Map(); groupTo = new Map(); ownTo = new Map(); open = new Set();
+        showMsg('');
+        $('main').textContent = '';
+        $('main').appendChild(el('div', res.message, 'okbox'));
+        refresh();
+        renderFoot();
+      })
+      // どこまで進んだかはサーバーのログが正しいので、読み直してからメッセージを出す
+      .withFailureHandler(err => load(errText(err)))
+      .applyClassChange(preview.fingerprint, request, ok);
+  }
+  function load(errorText) {
+    const keep = errorText || '';
+    step = 'loading';
+    google.script.run
+      .withSuccessHandler(res => {
+        const prevFy = $('fy').value;
+        data = res;
+        const fill = (id, list) => { $(id).textContent = ''; list.forEach(c => $(id).appendChild(option(c, c))); };
+        fill('midClasses', res.classes);
+        fill('yearClasses', [res.graduateWord, res.skipWord].concat(res.classes));
+        $('fy').textContent = '';
+        $('fy').appendChild(option(String(res.fyNext), res.fyNext + '年度（来年度）'));
+        $('fy').appendChild(option(String(res.fyNow), res.fyNow + '年度（今年度）'));
+        $('fy').value = prevFy === String(res.fyNow) ? prevFy : String(res.fyNext);
+        const ids = new Set(res.rows.map(r => r.child_id));
+        [midTo, ownTo].forEach(m => [...m.keys()].forEach(c => { if (!ids.has(c)) m.delete(c); }));
+        if (res.pendingCount) {
+          step = 'busy';
+          refresh();
+          $('main').textContent = '';
+          const b = box('前回の処理が途中で止まっています', ['対象 ' + res.pendingCount + ' 名', '先に続きを済ませると、ほかの操作ができるようになります'], 'warnings');
+          b.appendChild(button('続きの内容を確認', 'primary', () => check({ mode: 'resume' })));
+          $('main').appendChild(b);
+          renderFoot();
+        } else renderForm();
+        showMsg(keep, 'errors');
+      })
+      .withFailureHandler(err => { $('main').textContent = ''; showMsg((keep ? keep + '\n' : '') + errText(err), 'errors'); renderFoot(); })
+      .getClassChangeData();
+  }
+
+  function setMode(next) {
+    const wasDone = step === 'done';
+    mode = next;
+    showMsg('');
+    if (wasDone) load(); else renderForm();
+  }
+  $('tabMid').addEventListener('click', () => setMode('mid'));
+  $('tabYear').addEventListener('click', () => setMode('year'));
+  $('q').addEventListener('input', () => data && renderMidList());
+  $('fy').addEventListener('change', () => renderForm());
+  $('checkBtn').addEventListener('click', () => check(mode === 'mid'
+    ? { mode: 'mid', items: [...midTo].map(([cid, to]) => ({ cid, to })) }
+    : { mode: 'year', fy: Number($('fy').value), items: yearTodo().map(r => ({ cid: r.child_id, to: destOf(r) })) }));
+  load();
+</script>
+</body>
+</html>
