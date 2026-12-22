@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; font-size: 13px; color: #222; margin: 0; padding: 0; background: #faf8f4; }
+  .top { position: sticky; top: 0; z-index: 2; background: #faf8f4; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; }
+  .toolbar { background: #5a7a6a; }
+  .toolbar .count { color: #fff; flex: 1; text-align: center; font-weight: bold; }
+  button { font-size: 13px; padding: 5px 12px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; }
+  button:disabled { color: #aaa; cursor: default; }
+  .toolbar button { border-color: #fff; }
+  .primary { background: #2e7d52; color: #fff; border-color: #2e7d52 !important; }
+  .primary:hover:not(:disabled) { background: #1e6040; }
+  .primary:disabled { background: #9dbfac; border-color: #9dbfac !important; color: #fff; }
+  .danger { background: #b00020; color: #fff; border-color: #b00020; }
+  .danger:hover:not(:disabled) { background: #8a0019; }
+  .danger:disabled { background: #dba3ab; border-color: #dba3ab; color: #fff; }
+  input[type=search] { flex: 1; min-width: 180px; font-size: 13px; padding: 5px 8px; border: 1px solid #ccc; border-radius: 4px; }
+  select, input[type=text] { font-size: 13px; padding: 5px 6px; border: 1px solid #ccc; border-radius: 4px; background: #fff; }
+  .msg { padding: 6px 12px; font-size: 12px; white-space: pre-line; }
+  .errors { color: #b00020; }
+  .warnings { color: #8a5a00; }
+  .okbox { background: #e8f0ec; border-left: 4px solid #2e7d52; margin: 8px 12px; padding: 8px 12px; white-space: pre-line; line-height: 1.6; }
+  .box { background: #fff; border: 1px solid #dfe6e1; border-radius: 6px; padding: 8px 12px; margin: 8px 12px; line-height: 1.6; }
+  .box h3 { font-size: 12px; margin: 0 0 4px; color: #5a7a6a; }
+  .box.confirm { border-color: #b00020; }
+  .box.confirm input { margin: 0 6px; width: 90px; }
+  ul { margin: 2px 0; padding-left: 18px; }
+  table { border-collapse: collapse; width: 100%; background: #fff; }
+  th { background: #e8f0ec; text-align: left; font-weight: normal; color: #555; font-size: 12px; padding: 4px 8px; white-space: nowrap; }
+  td { padding: 4px 8px; border-bottom: 1px solid #f0f0f0; }
+  tr.row { cursor: pointer; }
+  tr.row:hover td { background: #f8f9fa; }
+  tr.sel td { background: #d0e8f8 !important; }
+  td.c { width: 28px; text-align: center; color: #378add; font-weight: bold; }
+  .sub { color: #777; font-size: 11px; margin-left: 4px; }
+  .empty { padding: 24px; text-align: center; color: #888; }
+  .foot { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 12px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="bar toolbar">
+    <button id="allBtn" disabled>表示中を全員選択</button>
+    <button id="clearBtn" disabled>選択を解除</button>
+    <span class="count" id="count">選択中: 0名</span>
+    <button id="checkBtn" class="primary" disabled>削除内容を確認（0名）</button>
+  </div>
+  <div class="bar" id="filters">
+    <input id="q" type="search" placeholder="氏名・クラス・child_id で検索">
+    <select id="fy" title="最後に在籍した年度で絞り込み"></select>
+  </div>
+  <div id="msgs"></div>
+</div>
+<div id="main"><div class="empty">読み込み中…</div></div>
+<div class="foot" id="foot"><button id="closeBtn">閉じる</button></div>
+
+<script>
+  // サーバーから届くのは child_id / 氏名 / クラス / 生年月日 / 年度 / 件数 / PDF のリンクだけ（token などは届かない）。
+  // 画面に出す文字はすべて textContent で入れる（HTML として埋め込まない）。
+  const NOISE_RE = /[\s\u200B-\u200F\uFEFF]+/g;
+  const CONFIRM_WORD = '削除';
+  let data = null;              // { max, pending, rows }
+  let selected = new Set();
+  let step = 'list';            // list / confirm / busy / done
+  let preview = null;
+  let targetIds = [];
+
+  const $ = id => document.getElementById(id);
+  function el(tag, text, cls) {
+    const e = document.createElement(tag);
+    if (text != null) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+  }
+  function errText(err) { return 'エラー: ' + (err && err.message ? err.message : err); }
+  function showMsg(text, cls) {
+    $('msgs').textContent = '';
+    if (text) $('msgs').appendChild(el('div', text, 'msg ' + (cls || '')));
+    window.scrollTo(0, 0);
+  }
+  function tableOf(headers) {
+    const t = el('table'), tr = el('tr');
+    headers.forEach(h => tr.appendChild(el('th', h)));
+    t.appendChild(tr);
+    return t;
+  }
+  function box(title, items, cls) {
+    const b = el('div', null, 'box ' + (cls || ''));
+    b.appendChild(el('h3', title));
+    const ul = el('ul');
+    items.forEach(t => { const li = el('li'); if (typeof t === 'string') li.textContent = t; else li.appendChild(t); ul.appendChild(li); });
+    b.appendChild(ul);
+    return b;
+  }
+
+  // ---- 一覧 ----
+  function visibleRows() {
+    const q = $('q').value.replace(NOISE_RE, '').toLowerCase();
+    const fy = $('fy').value;
+    return data.rows.filter(r => (fy === '' || String(r.lastFy || 'none') === fy)
+      && (!q || [r.name, r.class, r.child_id].some(s => String(s).replace(NOISE_RE, '').toLowerCase().indexOf(q) !== -1)));
+  }
+  function renderList() {
+    const main = $('main');
+    main.textContent = '';
+    const rows = visibleRows();
+    if (!rows.length) main.appendChild(el('div', data.rows.length ? '該当する卒園児はいません' : '園児マスターで「卒園」になっている園児はいません', 'empty'));
+    else {
+      const t = tableOf(['', '氏名', '最後のクラス', '最後の年度', '生年月日']);
+      rows.forEach(r => {
+        const on = selected.has(r.child_id);
+        const tr = el('tr', null, 'row' + (on ? ' sel' : ''));
+        tr.appendChild(el('td', on ? '✓' : '', 'c'));
+        const n = el('td');
+        n.appendChild(el('span', r.name || '（氏名なし）'));
+        n.appendChild(el('span', r.child_id, 'sub'));
+        tr.appendChild(n);
+        [r.class || '—', r.lastFy ? r.lastFy + '年度' : '—', r.birthday || '—'].forEach(v => tr.appendChild(el('td', v)));
+        tr.addEventListener('click', () => { if (on) selected.delete(r.child_id); else selected.add(r.child_id); renderList(); });
+        t.appendChild(tr);
+      });
+      main.appendChild(t);
+    }
+    refresh(rows);
+    renderFoot();
+  }
+  function refresh(rows) {
+    const list = step === 'list';
+    const over = data && selected.size > data.max;
+    $('filters').classList.toggle('hidden', !list);
+    $('count').textContent = '選択中: ' + selected.size + '名' + (over ? '（一度に ' + data.max + '名まで）' : '');
+    $('checkBtn').textContent = '削除内容を確認（' + selected.size + '名）';
+    $('checkBtn').disabled = !list || !selected.size || over;
+    $('allBtn').disabled = !list || !(rows && rows.length);
+    $('clearBtn').disabled = !list || !selected.size;
+  }
+
+  // ---- 確認 ----
+  function pdfLinks() {
+    return preview.items.filter(it => it.pdfUrl).map(it => {
+      const a = el('a', it.name + '（' + it.child_id + '）の PDF');
+      a.href = it.pdfUrl; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      return a;
+    });
+  }
+  function remainBoxes(main, others) {
+    const pdfs = pdfLinks();
+    if (pdfs.length) main.appendChild(box('AutoCrat で作った PDF（自動では消えません。リンクを開いて手作業で削除してください）', pdfs));
+    if (others.length) main.appendChild(box('ほかのシートにも氏名などが残っています（自動では消えません。中身を確認してください）', others.map(o => '「' + o.sheet + '」: ' + o.count + ' 行')));
+    main.appendChild(box('ほかに残るもの', [
+      'スプレッドシートの変更履歴（削除前の内容を見たり、復元したりできます）',
+      'スプレッドシートのコピー、ダウンロードや印刷をしたもの',
+      '削除した child_id の番号と日時（「卒園児_削除ログ」シート。番号の使い回しを防ぐためで、氏名は残しません）',
+    ]));
+  }
+  function renderConfirm() {
+    const main = $('main');
+    main.textContent = '';
+    if (preview.resume) main.appendChild(el('div', '前回の削除が途中で止まっています。同じ園児の続きから再開します。', 'msg warnings'));
+    if (preview.errors.length) main.appendChild(box('エラー（削除できません）', preview.errors, 'errors'));
+    if (preview.warnings.length) main.appendChild(box('注意', preview.warnings, 'warnings'));
+
+    const t = tableOf(['削除する園児', '生年月日', '入力シート', '身長・体重', '所属', '登録ログ']);
+    preview.items.forEach(it => {
+      const tr = el('tr');
+      const n = el('td');
+      n.appendChild(el('span', it.name || '（園児マスターからは削除済み）'));
+      n.appendChild(el('span', it.child_id + (it.class ? '・' + it.class : ''), 'sub'));
+      tr.appendChild(n);
+      [it.birthday || '—', it.inputs.join('、') || '—', it.months + 'か月分', it.belongs + '行', it.enroll + '行'].forEach(v => tr.appendChild(el('td', v)));
+      t.appendChild(tr);
+    });
+    main.appendChild(t);
+
+    const affected = preview.affected.filter(Boolean);
+    if (affected.length) main.appendChild(box('残る兄弟への影響', affected));
+    main.appendChild(box('削除するとどうなるか', [
+      'この園児の保護者は、配布済みの URL や QR コードから記録を見られなくなります',
+      '兄弟の保護者画面から、この園児のタブが消えます',
+      '画面からは元に戻せません。先に「ファイル → コピーを作成」で控えを作ると安全です（控えも不要になったら削除してください）',
+    ]));
+    remainBoxes(main, preview.others);
+
+    if (preview.canApply) {
+      const c = el('div', null, 'box confirm');
+      c.appendChild(el('span', '削除するには「' + CONFIRM_WORD + '」と入力してください'));
+      const input = el('input');
+      input.type = 'text'; input.id = 'word'; input.autocomplete = 'off';
+      input.addEventListener('input', () => { $('goBtn').disabled = input.value.trim() !== CONFIRM_WORD; });
+      c.appendChild(input);
+      main.appendChild(c);
+    }
+    refresh();
+    renderFoot();
+  }
+
+  // ---- 完了 ----
+  function renderDone(res) {
+    const main = $('main');
+    main.textContent = '';
+    main.appendChild(el('div', res.message + '\n' + res.integrity, 'okbox'));
+    if (res.emptiedSheets.length) {
+      main.appendChild(box('園児がいなくなった入力シート（不要ならシートごと削除できます）', res.emptiedSheets.map(n => '「' + n + '」')));
+    }
+    remainBoxes(main, res.others);
+    selected = new Set();
+    refresh();
+    renderFoot();
+  }
+
+  function renderFoot() {
+    const foot = $('foot');
+    foot.textContent = '';
+    if (step === 'confirm') {
+      if (!preview.resume) {
+        const back = el('button', '戻る');
+        back.addEventListener('click', () => { step = 'list'; preview = null; showMsg(''); renderList(); });
+        foot.appendChild(back);
+      }
+      const go = el('button', preview.resume ? '続きから削除する' : preview.items.length + '名の記録を削除する', 'danger');
+      go.id = 'goBtn';
+      go.disabled = true;
+      go.addEventListener('click', apply);
+      foot.appendChild(go);
+    }
+    if (step === 'done') {
+      const more = el('button', '一覧に戻る');
+      more.addEventListener('click', load);
+      foot.appendChild(more);
+    }
+    const close = el('button', '閉じる');
+    close.addEventListener('click', () => google.script.host.close());
+    foot.appendChild(close);
+  }
+
+  // ---- サーバー呼び出し ----
+  function check(ids) {
+    targetIds = ids;
+    step = 'busy';
+    refresh();
+    showMsg('削除内容を確認中…');
+    google.script.run
+      .withSuccessHandler(res => { preview = res; step = 'confirm'; showMsg(''); renderConfirm(); })
+      .withFailureHandler(err => { step = 'list'; renderList(); showMsg(errText(err), 'errors'); })
+      .previewGraduateDelete(ids);
+  }
+  function apply() {
+    if (step !== 'confirm' || !preview.canApply || $('word').value.trim() !== CONFIRM_WORD) return;
+    step = 'busy';
+    $('word').disabled = true;
+    $('foot').querySelectorAll('button').forEach(b => { b.disabled = true; });
+    showMsg('削除中…（閉じずにお待ちください。人数が多いと数分かかります）');
+    google.script.run
+      .withSuccessHandler(res => { step = 'done'; showMsg(''); renderDone(res); })
+      .withFailureHandler(err => {
+        // どこまで進んだかはサーバーの削除ログが正しいので、読み直してからメッセージを出す
+        load(errText(err));
+      })
+      .applyGraduateDelete(preview.fingerprint, targetIds);
+  }
+  function load(errorText) {
+    const keep = typeof errorText === 'string' ? errorText : '';
+    google.script.run
+      .withSuccessHandler(res => {
+        data = res;
+        preview = null;
+        step = 'list';
+        const ids = new Set(res.rows.map(r => r.child_id));
+        selected = new Set([...selected].filter(c => ids.has(c)));
+        const sel = $('fy'), prev = sel.value;
+        sel.textContent = '';
+        const fys = [...new Set(res.rows.map(r => String(r.lastFy || 'none')))].sort().reverse();
+        [''].concat(fys).forEach(v => {
+          const o = el('option', v === '' ? '最後の年度: すべて' : v === 'none' ? '年度不明' : v + '年度');
+          o.value = v;
+          sel.appendChild(o);
+        });
+        sel.value = fys.indexOf(prev) !== -1 ? prev : '';
+        showMsg(keep, 'errors');
+        if (res.pending.length) {
+          selected = new Set();
+          step = 'busy';
+          $('main').textContent = '';
+          const b = box('前回の削除が途中で止まっています', ['対象 ' + res.pending.length + ' 名（child_id: ' + res.pending.join('、') + '）', '先に続きを済ませると、ほかの園児を選べるようになります'], 'warnings');
+          const go = el('button', '続きの内容を確認', 'primary');
+          go.addEventListener('click', () => check(res.pending));
+          b.appendChild(go);
+          $('main').appendChild(b);
+          refresh();
+          renderFoot();
+          return;
+        }
+        renderList();
+      })
+      .withFailureHandler(err => { $('main').textContent = ''; showMsg((keep ? keep + '\n' : '') + errText(err), 'errors'); })
+      .getGraduateDeleteData();
+  }
+
+  $('q').addEventListener('input', () => data && renderList());
+  $('fy').addEventListener('change', () => data && renderList());
+  $('allBtn').addEventListener('click', () => { visibleRows().forEach(r => selected.add(r.child_id)); renderList(); });
+  $('clearBtn').addEventListener('click', () => { selected.clear(); renderList(); });
+  $('checkBtn').addEventListener('click', () => check([...selected]));
+  $('closeBtn').addEventListener('click', () => google.script.host.close());
+  load();
+</script>
+</body>
+</html>

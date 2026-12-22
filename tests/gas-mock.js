@@ -4,7 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const ROOT = path.join(__dirname, '..');
-const FILES = ['main-code', 'add-column-code', 'family-code', 'enroll-code'];
+const FILES = ['main-code', 'add-column-code', 'family-code', 'enroll-code', 'graduate-delete-code'];
 const SRC = FILES.map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
 
 function makeSheet(name, grid, log) {
@@ -20,6 +20,8 @@ function makeSheet(name, grid, log) {
     insertRowsAfter() {},
     getMaxRows: () => Math.max(1000, grid.length),
     setFrozenRows() {},
+    getFrozenRows: () => 1,
+    deleteRows(r, n) { if (sh.failDelete) throw new Error('boom'); grid.splice(r - 1, n); log.push([name, 'deleteRows', r, n]); },
     hideSheet() { sh.hidden = true; },
     clearContents() { grid.length = 0; log.push([name, 'clearContents']); },
     getDataRange() { return sh.getRange(1, 1, Math.max(1, sh.getLastRow()), Math.max(1, sh.getLastColumn())); },
@@ -32,6 +34,10 @@ function makeSheet(name, grid, log) {
         setValues: v => v.forEach((row, i) => row.forEach((x, j) => { grid[r - 1 + i] = grid[r - 1 + i] || []; grid[r - 1 + i][c - 1 + j] = x; log.push([name, r + i, c + j, x]); })),
         setValue: x => { grid[r - 1] = grid[r - 1] || []; grid[r - 1][c - 1] = x; log.push([name, r, c, x]); },
         setNumberFormat: f => { formats.push([r, c, nr, nc, f]); }, copyTo() {},
+        createTextFinder: q => ({ matchEntireCell() { return this; }, findNext() {
+          for (let i = 0; i < nr; i++) if (String((grid[r - 1 + i] || [])[c - 1] ?? '') === q) return { getRow: () => r + i };
+          return null;
+        } }),
         clearContent: () => { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) if (grid[r - 1 + i]) grid[r - 1 + i][c - 1 + j] = ''; },
       };
     },
@@ -49,6 +55,7 @@ function makeProtection(type, log, target) {
     canDomainEdit: () => false, setDomainEdit() {},
     getEditors: () => p.editors.map(e => ({ getEmail: () => e })),
     removeEditors(es) { const rm = es.map(e => e.getEmail()); p.editors = p.editors.filter(e => !rm.includes(e)); },
+    canEdit: () => !p.locked,
     setWarningOnly(b) { p.warning = b; },
     remove() { const i = p._list.indexOf(p); if (i >= 0) p._list.splice(i, 1); log.push(['protection.remove', target, p.desc]); },
   };

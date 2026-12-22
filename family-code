@@ -388,25 +388,28 @@ function computeSiblingHashes_() {
  */
 function runIntegrityCheck() {
   requireAdmin_();
-  const res = withDocumentLock_(() => {
-    const items = collectIntegrityIssues_();
-    let sh = getSS_().getSheetByName(SHEET_INTEGRITY_REPORT);
-    if (!sh) sh = getSS_().insertSheet(SHEET_INTEGRITY_REPORT);
-    sh.clearContents(); // チェック結果専用シートのみ
-    const out = [['種別', 'シート', '行', 'child_id', '内容'], ...items.map(x => [x.kind, x.sheet || '', x.row || '', x.cid || '', x.detail])];
-    sh.getRange(1, 1, out.length, 5).setNumberFormat('@');
-    sh.getRange(1, 1, out.length, 5).setValues(out);
-    SpreadsheetApp.flush();
-    const counts = {};
-    items.forEach(x => { counts[x.kind] = (counts[x.kind] || 0) + 1; });
-    return { total: items.length, counts };
-  });
+  const res = withDocumentLock_(() => writeIntegrityReport_());
   const ui = SpreadsheetApp.getUi();
   ui.alert('整合性チェック',
     res.total === 0 ? '問題は見つかりませんでした。'
       : `${res.total} 件見つかりました（「${SHEET_INTEGRITY_REPORT}」シートに一覧があります）。\n\n` +
         Object.keys(res.counts).map(k => `・${k}: ${res.counts[k]} 件`).join('\n'),
     ui.ButtonSet.OK);
+}
+
+/** 整合性チェックの結果をシートに書き、件数を返す。ロック内で呼ぶこと */
+function writeIntegrityReport_() {
+  const items = collectIntegrityIssues_();
+  let sh = getSS_().getSheetByName(SHEET_INTEGRITY_REPORT);
+  if (!sh) sh = getSS_().insertSheet(SHEET_INTEGRITY_REPORT);
+  sh.clearContents(); // チェック結果専用シートのみ
+  const out = [['種別', 'シート', '行', 'child_id', '内容'], ...items.map(x => [x.kind, x.sheet || '', x.row || '', x.cid || '', x.detail])];
+  sh.getRange(1, 1, out.length, 5).setNumberFormat('@');
+  sh.getRange(1, 1, out.length, 5).setValues(out);
+  SpreadsheetApp.flush();
+  const counts = {};
+  items.forEach(x => { counts[x.kind] = (counts[x.kind] || 0) + 1; });
+  return { total: items.length, counts };
 }
 
 function currentFiscalYear_() {
