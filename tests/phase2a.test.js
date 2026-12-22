@@ -26,107 +26,42 @@ const env = (opts = {}) => makeEnv({ email: 'owner@example.com', ...opts, sheets
 const masterGrid = e => e.sheets['園児マスター'].grid;
 const colOf = (e, name) => masterGrid(e)[0].indexOf(name);
 
-// ---- family_id 初期付与 ----
-{
-  const e = env();
-  const p = e.previewFamilyIdInit();
-  assert.deepStrictEqual(p.errors, []);
-  assert.strictEqual(p.canApply, true);
-  assert.deepStrictEqual(p.families.map(f => [f.family_id, f.members.map(m => m.child_id)]),
-    [['F0001', ['1', '2']], ['F0002', ['3', '4', '5']], ['F0003', ['7', '8']]]);
-  assert(!/t\d/.test(JSON.stringify(p).replace(/"fingerprint":"[0-9a-f]+"/, '')), 'プレビューに token を含めない');
-  assert.strictEqual(p.families[2].members[0].name, '田中七');
-  const before = e.writes.length;
-  e.applyFamilyIdInit(p.fingerprint);
-  const fcol = colOf(e, 'family_id');
-  assert.strictEqual(fcol, 18, 'family_id は末尾（S列）に追加');
-  assert(e.writes.slice(before).every(w => w[0] !== '園児マスター' || w[2] === 19), '園児マスターは family_id 列だけ書き込む');
-  assert.deepStrictEqual(masterGrid(e).slice(1).map(r => r[fcol]), ['F0001', 'F0001', 'F0002', 'F0002', 'F0002', '', 'F0003', 'F0003']);
-  assert.strictEqual(e.props.FAMILY_ID_SEQ, '3');
-  // 再計算は「変更なし」、スナップショット差分 0
-  const s = e.previewSiblingSync();
-  assert.deepStrictEqual(s.errors, []);
-  assert.strictEqual(s.canApply, false);
-  assert.match(s.summary, /変更はありません/);
-  // 保護者画面の兄弟（family_id 由来）が旧 sibling_token と token 集合で一致する。名前は family_id 側で正規化される
-  const v = e.verifyFamilyIdSiblings_(masterGrid(e));
-  assert.deepStrictEqual(v.diffs, []);
-  assert.strictEqual(v.checked, 8);
-  assert(v.infoOnly.length > 0, '既存の sibling_name（名前だけ）とはタブ名が変わる');
-  e.saveSiblingSnapshot();
-  e.compareSiblingSnapshot();
-  assert.match(e.alerts.at(-1), /差分 0 件/);
-  // 2回目の初期付与はできない
-  assert.match(e.previewFamilyIdInit().errors.join(), /すでに値があります/);
-
-  // ---- 再計算: 鈴木六を F0001 に入れる ----
-  masterGrid(e)[6][fcol] = 'F0001';
-  const s2 = e.previewSiblingSync();
-  assert.deepStrictEqual(s2.errors, []);
-  assert.deepStrictEqual(s2.newPairs.map(p => p.map(c => c.child_id)), [['1', '6'], ['2', '6']]);
-  assert.deepStrictEqual(s2.brokenPairs, []);
-  assert.deepStrictEqual(s2.changedRows.map(c => c.child_id), ['1', '2', '6']);
-  assert(!JSON.stringify(s2).includes('"t1"'));
-  const w0 = e.writes.length;
-  e.applySiblingSync(s2.fingerprint);
-  assert(e.writes.slice(w0).every(w => w[2] >= 9 && w[2] <= 12), 'sibling 列（I〜L）だけ書き込む');
-  const g = masterGrid(e);
-  assert.deepStrictEqual(g[1].slice(8, 12), ['鈴木六', 't6', '花子', 't2'], '生年月日順・既存名は維持・新規は正規化');
-  assert.deepStrictEqual(g[6].slice(8, 12), ['山田太郎', 't1', '山田花子', 't2']);
-  assert.ok(!g[6][8].includes('\u200e'));
-  e.compareSiblingSnapshot();
-  assert.match(e.alerts.at(-1), /差分 3 件/);
-  // 指紋が違えば保存しない
-  masterGrid(e)[6][fcol] = '';
-  assert.throws(() => e.applySiblingSync(s2.fingerprint), /(変更されました|エラー)/);
-}
-
-// ---- 初期付与のエラー ----
-{
-  const e = env();
-  const g = masterGrid(e);
-  g[2][9] = ''; g[2][8] = '';               // 2 → 1 のリンクを消す（片方向）
-  g[6][9] = 'zzz';                          // 存在しない token
-  const p = e.previewFamilyIdInit();
-  assert.strictEqual(p.canApply, false);
-  assert.match(p.errors.join('\n'), /片方向または不足/);
-  assert.match(p.errors.join('\n'), /存在しない token/);
-  assert.strictEqual(p.summary, '', 'エラー時は summary を出さない');
-  assert.throws(() => e.applyFamilyIdInit(p.fingerprint), /エラーがあるため/);
-}
-{
-  const e = env();
-  const g = masterGrid(e);
-  g[6][8] = '一'; g[6][9] = 't3';           // 6 → 3 で 4人のつながり
-  g[3][10] = '六'; g[3][11] = 't6';         // 3 の 2枠目を 6 に（5 へのリンクが不足）
-  const p = e.previewFamilyIdInit();
-  assert.match(p.errors.join('\n'), /4人以上のつながり/);
-}
-
-// ---- family_id の検証（表記ゆれ・1人・4人以上） ----
+// ---- family_id の検証（表記ゆれ・1人はエラー、4人は問題なし、5人以上は注意） ----
+// （family_id の初期付与・sibling 列の再計算は Step 3 で廃止。兄弟グループ管理は tests/step3.test.js）
 {
   const e = env();
   const g = masterGrid(e);
   g[0].push('family_id');
   ['F0001', 'f1', 'F0002', 'F0002', 'F0002', 'F0002', 'F0003', ''].forEach((v, i) => { g[i + 1][18] = v; });
-  const s = e.previewSiblingSync();
-  const msg = s.errors.join('\n');
+  const V = e.validateFamilies_(e.readMasterRows_().rows);
+  const msg = V.errors.join('\n');
   assert.match(msg, /表記ゆれ.*「f1」 → 「F0001」/);
   assert.match(msg, /1人だけの family_id: F0001/);
   assert.match(msg, /1人だけの family_id: F0003/);
-  assert.match(msg, /4人以上の family_id: F0002/);
-  assert.strictEqual(s.canApply, false);
+  assert.doesNotMatch(msg, /F0002/, '4人の組はエラーにしない');
+  assert.deepStrictEqual(V.warnings, []);
   assert.deepStrictEqual(e.checkFamilyId_('Ｆ００１２'), { ok: false, suggestion: 'F0012' });
   assert.deepStrictEqual(e.checkFamilyId_(' F0012'), { ok: false, suggestion: 'F0012' });
+  assert.strictEqual(e.readMasterRows_().rows[0].sib, undefined, 'readMasterRows_ は sibling 列を読まない');
 }
 
 // ---- 管理者チェック ----
 for (const email of ['', 'staff@example.com']) {
   const e = env({ email });
-  for (const fn of ['previewFamilyIdInit', 'applyFamilyIdInit', 'previewSiblingSync', 'applySiblingSync', 'openSiblingSyncDialog',
-    'openFamilyIdInitDialog', 'saveSiblingSnapshot', 'compareSiblingSnapshot', 'verifyFamilyIdSiblings', 'runIntegrityCheck', 'protectInputKeyColumns']) {
+  for (const fn of ['saveSiblingSnapshot', 'compareSiblingSnapshot', 'verifyFamilyIdSiblings', 'runIntegrityCheck', 'protectInputKeyColumns']) {
     assert.throws(() => e[fn]('x'), /(取得できません|管理者のみ)/, fn);
   }
+}
+
+// ---- 廃止した関数・定数が残っていない ----
+{
+  const e = env();
+  for (const fn of ['previewFamilyIdInit', 'applyFamilyIdInit', 'openFamilyIdInitDialog', 'previewSiblingSync', 'applySiblingSync',
+    'openSiblingSyncDialog', 'planSiblingSync_', 'writeSiblingChanges_', 'readSiblingLinks_', 'planFamilyIdInit_']) {
+    assert.strictEqual(e[fn], undefined, fn);
+  }
+  const { SRC } = require('./gas-mock');
+  assert(!/MAX_FAMILY_SIZE|SIBLING_COLS/.test(SRC));
 }
 
 // ---- 入力シート: 判定・重複チェック ----
@@ -207,6 +142,7 @@ const inputHeader = ['child_id', 'name', 'class', '2026-04_h', '2026-04_w'];
   assert(kinds.includes('当年度の所属なし:6'));
   assert.strictEqual(e.formatBirthday_(new Date('2020-05-01T00:00:00+09:00')), '2020-05-01', 'スプレッドシートのタイムゾーンで書式化');
   assert(!kinds.includes('当年度の所属なし:7'), '卒園児は対象外');
+  assert(!kinds.some(k => k.startsWith('兄弟')), 'family_id 列が無ければ兄弟の項目は出さない');
   e.runIntegrityCheck();
   assert.strictEqual(e.sheets['整合性チェック結果'].grid[0][0], '種別');
   assert(!JSON.stringify(e.sheets['整合性チェック結果'].grid).includes('"t1"'), '結果に token を書かない');
@@ -229,6 +165,22 @@ const inputHeader = ['child_id', 'name', 'class', '2026-04_h', '2026-04_w'];
   e.sheets['入力_月次_もも'].grid[2][0] = '1';
   const d = e.collectIntegrityIssues_().filter(x => x.kind === '重複').map(x => x.detail).join('\n');
   assert.match(d, /\(child_id, ym\) 重複: 1 2026-04/);
+}
+
+// 整合性チェック: family_id（エラー・5人以上は注意）。sibling_* 列が無い園児マスターでも動く
+{
+  const HS = H.filter(h => !h.startsWith('sibling_')).concat(['family_id']);
+  const r = (cid, name, tok, fid) => [cid, name, 'ばら', '2020-01-01', '男', tok, 'u', '', '', 'qr', 'd', 'u', 'l', 's', fid];
+  const grid = [HS, r('1', 'A', 't1', 'F0001'), r('2', 'B', 't2', 'F0001'), r('3', 'C', 't3', 'F0001'), r('4', 'D', 't4', 'F0001'), r('5', 'E', '', 'F0001'),
+    r('6', 'F', 't6', 'F0002'), r('7', 'G', 't7', 'f3')];
+  const e = makeEnv({ email: 'owner@example.com', sheets: { '園児マスター': grid } });
+  const items = e.collectIntegrityIssues_();
+  const fam = items.filter(x => x.kind.startsWith('兄弟')).map(x => x.kind + ':' + x.detail).join('\n');
+  assert.match(fam, /兄弟（注意）:5人以上の family_id: F0001（5人/);
+  assert.match(fam, /兄弟（注意）:token が空の園児が組に入っています/);
+  assert.match(fam, /兄弟（family_id）:1人だけの family_id: F0002/);
+  assert.match(fam, /兄弟（family_id）:family_id の表記ゆれ/);
+  assert.doesNotMatch(fam, /sibling|未反映/);
 }
 
 // ---- 入力シートA〜C列の保護 ----

@@ -30,9 +30,8 @@
 <script>
   // 管理画面には child_id / family_id / 氏名 / クラス / 生年月日 だけが届く（token はサーバーから返さない）
   const MODE = <?!= modeJson ?>;
+  // モードごとの確認・保存関数（新入園の確認画面を Step 4 で追加する）
   const FN = {
-    familyInit: { preview: 'previewFamilyIdInit', apply: 'applyFamilyIdInit' },
-    siblingSync: { preview: 'previewSiblingSync', apply: 'applySiblingSync' }
   }[MODE];
   let fingerprint = null;
 
@@ -77,13 +76,6 @@
     if (res.summary) content.appendChild(el('div', res.summary, 'summary'));
     list('エラー（保存できません）', res.errors, 'errors');
     list('注意', res.warnings, 'warnings');
-    if (MODE === 'familyInit') {
-      table('付与する family_id', ['family_id', '兄弟'], (res.families || []).map(f => [f.family_id, f.members.map(childText).join('\n')]));
-    } else {
-      table('新しくつながる組', ['園児', '園児'], (res.newPairs || []).map(p => [childText(p[0]), childText(p[1])]));
-      table('切れる組', ['園児', '園児'], (res.brokenPairs || []).map(p => [childText(p[0]), childText(p[1])]));
-      table('sibling 列を書き換える行', ['園児'], (res.changedRows || []).map(c => [childText(c)]));
-    }
     applyBtn.style.display = res.canApply ? '' : 'none';
   }
 
@@ -113,7 +105,8 @@
   });
   document.getElementById('closeBtn').addEventListener('click', () => google.script.host.close());
 
-  google.script.run.withSuccessHandler(render).withFailureHandler(err => { content.textContent = ''; fail(err); })[FN.preview]();
+  if (!FN) { content.textContent = ''; fail('この確認画面は使えません（' + MODE + '）'); }
+  else google.script.run.withSuccessHandler(render).withFailureHandler(err => { content.textContent = ''; fail(err); })[FN.preview]();
 </script>
 </body>
 </html>
