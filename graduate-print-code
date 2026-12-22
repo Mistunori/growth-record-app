@@ -143,27 +143,27 @@ function buildGradPrintChild_(row, records, classByFy) {
 }
 
 /**
- * 表に出す記録。最初の記録 → 各年度の最初の記録（クラス名つき） → 最後の記録。
+ * 表に出す記録。最初の記録 → 各年度の最初の記録 → 最後の記録。どれにも、その年度（fy）とクラス名（fyClass）を付ける。
  * 年度内では、身長と体重がそろった最初の月を優先する。最初・最後の記録と同じ月になる年度の行は出さない。
  */
 function gradPrintMilestones_(points, classByFy) {
   if (!points.length) return [];
   const first = points[0], last = points[points.length - 1];
-  const out = [Object.assign({ kind: 'first' }, first)];
+  const fyOf = p => { const [y, m] = p.ym.split('-').map(Number); return m >= 4 ? y : y - 1; };
+  const entry = (kind, p) => Object.assign({ kind, fy: fyOf(p), fyClass: classByFy.get(fyOf(p)) || '' }, p);
+  const out = [entry('first', first)];
   if (first === last) return out;
   const byFy = new Map();
   points.forEach(p => {
-    const [y, m] = p.ym.split('-').map(Number);
-    const fy = m >= 4 ? y : y - 1;
-    if (!byFy.has(fy)) byFy.set(fy, []);
-    byFy.get(fy).push(p);
+    if (!byFy.has(fyOf(p))) byFy.set(fyOf(p), []);
+    byFy.get(fyOf(p)).push(p);
   });
-  byFy.forEach((list, fy) => {
+  byFy.forEach(list => {
     if (list[0] === first) return;
     const p = list.find(x => x.h !== null && x.w !== null) || list[0];
-    if (p !== last) out.push(Object.assign({ kind: 'fy', fy, fyClass: classByFy.get(fy) || '' }, p));
+    if (p !== last) out.push(entry('fy', p));
   });
-  out.push(Object.assign({ kind: 'last' }, last));
+  out.push(entry('last', last));
   return out;
 }
 

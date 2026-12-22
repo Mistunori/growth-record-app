@@ -72,9 +72,9 @@ for (const email of ['', 'staff@example.com']) {
   assert.strictEqual(c.name, '山田 太郎');
   assert.deepStrictEqual(c.period, { from: '2026-01', to: '2026-12' });
   assert.deepStrictEqual(c.milestones, [
-    { kind: 'first', ym: '2026-01', age: 68, h: 105.2, w: 16.1 },
+    { kind: 'first', fy: 2025, fyClass: 'ミモザ1', ym: '2026-01', age: 68, h: 105.2, w: 16.1 },
     { kind: 'fy', fy: 2026, fyClass: 'オリーブ1', ym: '2026-04', age: 71, h: 106.7, w: 16.7 },
-    { kind: 'last', ym: '2026-12', age: 79, h: 110.7, w: 18.3 },
+    { kind: 'last', fy: 2026, fyClass: 'オリーブ1', ym: '2026-12', age: 79, h: 110.7, w: 18.3 },
   ]);
   assert.deepStrictEqual(c.growth, { h: { diff: 5.5, from: '2026-01', to: '2026-12' }, w: { diff: 2.2, from: '2026-01', to: '2026-12' } });
   assert.deepStrictEqual(c.notes, []);
@@ -87,13 +87,13 @@ for (const email of ['', 'staff@example.com']) {
   const belongs = [['001', '2022', 'ひよこ'], ['1', 2023, 'ミモザ1'], ['1', 2023, '重複'], ['2', 2024, '別の園児'], ['1', 2025, ''], ['1', 2026, 'オリーブ1'], ['', '', '']];
   const c = child(world({ log: { 1: log }, belongs }), '1');
   assert.deepStrictEqual(c.milestones.map(m => [m.kind, m.ym, m.fy, m.fyClass]), [
-    ['first', '2022-02', undefined, undefined],
+    ['first', '2022-02', 2021, ''],
     ['fy', '2022-04', 2022, 'ひよこ'],
     ['fy', '2023-04', 2023, 'ミモザ1'],
     ['fy', '2024-05', 2024, ''],
     ['fy', '2025-04', 2025, ''],
     ['fy', '2026-04', 2026, 'オリーブ1'],
-    ['last', '2027-03', undefined, undefined],
+    ['last', '2027-03', 2026, 'オリーブ1'],
   ]);
   // 所属_年度のシートや列が無くても止まらない
   assert.strictEqual(child(world({ log: { 1: log } }), '1').milestones[1].fyClass, '');
@@ -181,12 +181,13 @@ for (const e of [world(), world({ omitLog: true })]) {
   const html = fs.readFileSync(path.join(__dirname, '..', 'graduate-print-dialog.html'), 'utf8');
   assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|<\?/.test(html));
   assert(!/token|parent_url|QRコード/.test(html));
-  assert.match(html, /@page \{ size: A4 portrait; margin: 12mm; \}/);
+  assert.match(html, /@page \{ size: A4 portrait; margin: 0; \}/);
   assert.match(html, /@media print/);
   assert.match(html, /\.sheet \{[^}]*break-after: page; \}/);
   assert.match(html, /\.sheet:last-child \{ break-after: auto; \}/);
   // 1人につき、表面 → 裏面 の順で2ページ
   assert.match(html, /wrap\.appendChild\(s\.front\.sheet\); wrap\.appendChild\(s\.back\.sheet\);/);
+  assert.match(html, /print-color-adjust: exact/);
   ['最初の記録', '最後の記録', '中央値（50%）', '年度'].forEach(t => assert(html.includes(t), t));
   assert(!/さいしょ|さいご|まんなか|途中の節目/.test(html));
 }
