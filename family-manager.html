@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; font-size: 13px; color: #222; margin: 0; padding: 0; background: #faf8f4; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; border-bottom: 1px solid #eee; }
+  .top { position: sticky; top: 0; background: #faf8f4; z-index: 2; }
+  .toolbar { background: #5a7a6a; border-bottom: none; }
+  .toolbar .hint { color: #e8f0ec; flex: 1; text-align: center; }
+  .toolbar button { border-color: #fff; }
+  button { font-size: 13px; padding: 5px 12px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; }
+  button:disabled { color: #aaa; cursor: default; }
+  .primary { background: #2e7d52; color: #fff; border-color: #2e7d52; }
+  .primary:hover:not(:disabled) { background: #1e6040; border-color: #1e6040; }
+  .primary:disabled { background: #9dbfac; border-color: #9dbfac; color: #fff; }
+  .toolbar .primary { border-color: #2e7d52; }
+  .hint { color: #666; font-size: 12px; }
+  .spacer { flex: 1; }
+  input[type=search] { flex: 1; min-width: 180px; font-size: 13px; padding: 5px 8px; border: 1px solid #ccc; border-radius: 4px; }
+  .tabs button { border-radius: 14px; padding: 3px 10px; }
+  .tabs button.on { background: #e8f0ec; border-color: #5a7a6a; color: #2e5a44; font-weight: bold; }
+  label.chk { font-size: 12px; white-space: nowrap; }
+  .chips { min-height: 0; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; background: #d0e8f8; border-radius: 12px; padding: 2px 4px 2px 8px; font-size: 12px; }
+  .chip button { border: none; background: transparent; padding: 0 4px; font-size: 13px; line-height: 1; }
+  .chip.count { background: #378add; color: #fff; padding-right: 8px; font-weight: bold; }
+  .msg { padding: 4px 12px; font-size: 12px; }
+  .errors { color: #b00020; }
+  .warnings { color: #8a5a00; }
+  .ok { color: #137333; font-weight: bold; }
+  ul { margin: 2px 0; padding-left: 18px; }
+  table { border-collapse: collapse; width: 100%; }
+  th { background: #e8f0ec; text-align: left; font-weight: normal; color: #555; font-size: 12px; padding: 4px 8px; border-bottom: 1px solid #ddd; white-space: nowrap; }
+  td { padding: 4px 8px; border-bottom: 1px solid #f0f0f0; vertical-align: middle; }
+  tr.row { cursor: pointer; }
+  tr.row:hover td { background: #f8f9fa; }
+  tr.changed td { background: #fff4d6; }
+  tr.changed:hover td { background: #ffecb3; }
+  tr.sel td { background: #d0e8f8 !important; border-top: 1px solid #378add; border-bottom: 1px solid #378add; }
+  tr.sel td:first-child { border-left: 2px solid #378add; }
+  tr.sel td:last-child { border-right: 2px solid #378add; }
+  td.g { width: 72px; text-align: center; }
+  td.c { width: 28px; text-align: center; color: #378add; font-weight: bold; }
+  .badge { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 26px; padding: 0 6px; border-radius: 13px; color: #fff; font-weight: bold; font-size: 12px; cursor: pointer; }
+  .badge.new { background: #fff !important; color: #2e7d52; border: 2px dashed #2e7d52; }
+  .badge.bad { background: #b00020 !important; }
+  .name { font-size: 14px; }
+  .sub { color: #777; font-size: 11px; margin-left: 4px; }
+  .grad { display: inline-block; font-size: 10px; color: #fff; background: #888; border-radius: 3px; padding: 0 4px; margin-left: 4px; vertical-align: 1px; }
+  .empty { padding: 24px; text-align: center; color: #888; }
+  #overlay { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: none; align-items: center; justify-content: center; z-index: 10; }
+  #overlay .box { background: #faf8f4; border-radius: 8px; padding: 16px 18px; width: 460px; max-height: 80vh; overflow: auto; box-shadow: 0 4px 20px rgba(0,0,0,.25); }
+  #overlay .text { white-space: pre-line; margin-bottom: 14px; line-height: 1.6; }
+  #overlay .btns { text-align: right; }
+  #overlay .btns button { margin-left: 8px; }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="bar toolbar">
+    <button id="groupBtn" disabled>グループ化</button>
+    <button id="ungroupBtn" disabled>グループ解除</button>
+    <span class="hint" title="丸バッジをクリックすると、その組の全員を選択します">行をクリックして選択（複数可）</span>
+    <button id="saveBtn" class="primary" disabled>マスタに保存（変更 0件）</button>
+  </div>
+  <div class="bar">
+    <input id="q" type="search" placeholder="氏名・クラス・child_id・family_id で検索">
+    <span class="tabs" id="tabs"></span>
+    <label class="chk"><input type="checkbox" id="showGrad"> 卒園も表示</label>
+  </div>
+  <div class="bar chips" id="chips" style="display:none"></div>
+  <div id="msgs"></div>
+</div>
+<div id="list"><div class="empty">読み込み中…</div></div>
+<div class="bar" style="border-top:1px solid #eee;border-bottom:none">
+  <span id="status" class="hint"></span>
+  <span class="spacer"></span>
+  <button id="closeBtn">閉じる</button>
+</div>
+<div id="overlay"><div class="box"><div class="text" id="ovText"></div><div class="btns"><button id="ovNo">キャンセル</button><button id="ovYes" class="primary">OK</button></div></div></div>
+
+<script>
+  // サーバーから届くのは child_id / 氏名 / クラス / 生年月日 / 卒園 / family_id だけ（token などは届かない）。
+  // 画面に出す文字はすべて textContent で入れる（HTML として埋め込まない）。
+  const NEW_RE = /^NEW_(\d+)$/;
+  const FID_RE = /^F(\d{4})$/;
+  const NOISE_RE = /[\s\u200B-\u200F\uFEFF]+/g;
+  const WARN_SIZE = 5;
+  const COLORS = ['#e74c3c', '#e67e22', '#27ae60', '#2980b9', '#8e44ad', '#16a085', '#c0392b', '#d35400', '#1abc9c', '#3498db'];
+  const TABS = [['all', 'すべて'], ['grouped', 'グループあり'], ['unset', '未設定'], ['changed', '変更あり']];
+
+  let data = null;           // { fingerprint, rows, errors, warnings }
+  let orig = new Map();      // cid -> 読み込み時の family_id
+  let cur = new Map();       // cid -> 画面上の family_id（'' / Fxxxx / NEW_n）
+  let byCid = new Map();
+  let selected = new Set();
+  let newSeq = 0;
+  let tab = 'all';
+  let busy = false;
+
+  const $ = id => document.getElementById(id);
+  function el(tag, text, cls) {
+    const e = document.createElement(tag);
+    if (text != null) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+  }
+
+  // ---- 確認ダイアログ（画面内） ----
+  function ask(text, okLabel) {
+    return new Promise(resolve => {
+      $('ovText').textContent = text;
+      $('ovYes').textContent = okLabel || 'OK';
+      $('overlay').style.display = 'flex';
+      const done = v => { $('overlay').style.display = 'none'; $('ovYes').onclick = null; $('ovNo').onclick = null; resolve(v); };
+      $('ovYes').onclick = () => done(true);
+      $('ovNo').onclick = () => done(false);
+    });
+  }
+
+  // ---- 表示用 ----
+  function who(cid) { const r = byCid.get(cid); return r ? r.name + '（' + cid + '）' : cid; }
+  function refLabel(ref) {
+    let m = ref.match(FID_RE); if (m) return String(parseInt(m[1], 10));
+    m = ref.match(NEW_RE); if (m) return '新' + m[1];
+    return '?';
+  }
+  function refName(ref) { const m = ref.match(NEW_RE); return m ? '新しい組' + m[1] : ref; }
+  function badge(ref) {
+    const b = el('span', refLabel(ref), 'badge');
+    b.title = NEW_RE.test(ref) ? '未保存の新しい組' : (FID_RE.test(ref) ? ref : 'family_id の表記ゆれ: 「' + ref + '」');
+    if (NEW_RE.test(ref)) b.classList.add('new');
+    else if (!FID_RE.test(ref)) b.classList.add('bad');
+    else b.style.background = COLORS[(parseInt(ref.slice(1), 10) - 1) % COLORS.length];
+    return b;
+  }
+  function membersOf(ref) { return ref ? data.rows.filter(r => cur.get(r.cid) === ref).map(r => r.cid) : []; }
+  function changedCids() { return data.rows.filter(r => cur.get(r.cid) !== orig.get(r.cid)).map(r => r.cid); }
+
+  // ---- 並び順: 組（番号順）→ 生年月日 → child_id、未設定はクラス順 → child_id ----
+  function cmpCid(a, b) {
+    if (/^\d+$/.test(a) && /^\d+$/.test(b)) return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
+    return a.localeCompare(b, 'ja', { numeric: true });
+  }
+  function refOrder(ref) {
+    let m = ref.match(FID_RE); if (m) return [0, parseInt(m[1], 10), ''];
+    m = ref.match(NEW_RE); if (m) return [1, parseInt(m[1], 10), ''];
+    return [2, 0, ref];
+  }
+  function sortRows(rows) {
+    return rows.slice().sort((a, b) => {
+      const fa = cur.get(a.cid), fb = cur.get(b.cid);
+      if (!!fa !== !!fb) return fa ? -1 : 1;
+      if (fa) {
+        if (fa !== fb) {
+          const oa = refOrder(fa), ob = refOrder(fb);
+          return oa[0] - ob[0] || oa[1] - ob[1] || oa[2].localeCompare(ob[2]);
+        }
+        const ba = a.birthday || '\uffff', bb = b.birthday || '\uffff';
+        if (ba !== bb) return ba < bb ? -1 : 1;
+        return cmpCid(a.cid, b.cid);
+      }
+      if (a.cls !== b.cls) { if (!a.cls) return 1; if (!b.cls) return -1; return a.cls.localeCompare(b.cls, 'ja'); }
+      return cmpCid(a.cid, b.cid);
+    });
+  }
+
+  // ---- 絞り込み ----
+  function visible(r) {
+    if (r.graduated && !$('showGrad').checked) return false;
+    const f = cur.get(r.cid);
+    if (tab === 'grouped' && !f) return false;
+    if (tab === 'unset' && f) return false;
+    if (tab === 'changed' && f === orig.get(r.cid)) return false;
+    const q = $('q').value.replace(NOISE_RE, '').toLowerCase();
+    if (!q) return true;
+    return r.name.replace(NOISE_RE, '').toLowerCase().indexOf(q) !== -1
+      || r.cls.toLowerCase().indexOf(q) !== -1
+      || r.cid.toLowerCase().indexOf(q) !== -1
+      || f.toLowerCase().indexOf(q) !== -1
+      || orig.get(r.cid).toLowerCase().indexOf(q) !== -1;
+  }
+
+  // ---- 描画 ----
+  function render() {
+    renderTabs();
+    renderChips();
+    const list = $('list');
+    list.textContent = '';
+    const rows = sortRows(data.rows.filter(visible));
+    if (!rows.length) { list.appendChild(el('div', '該当する園児はいません', 'empty')); }
+    else {
+      const t = el('table');
+      const hr = el('tr');
+      ['', 'グループ', '氏名', 'クラス'].forEach(h => hr.appendChild(el('th', h)));
+      t.appendChild(hr);
+      rows.forEach(r => {
+        const f = cur.get(r.cid);
+        const tr = el('tr', null, 'row');
+        if (f !== orig.get(r.cid)) tr.classList.add('changed');
+        if (selected.has(r.cid)) tr.classList.add('sel');
+        tr.appendChild(el('td', selected.has(r.cid) ? '✓' : '', 'c'));
+        const g = el('td', null, 'g');
+        if (f) {
+          const b = badge(f);
+          b.addEventListener('click', ev => { ev.stopPropagation(); membersOf(f).forEach(c => selected.add(c)); render(); });
+          g.appendChild(b);
+        }
+        tr.appendChild(g);
+        const n = el('td');
+        n.appendChild(el('span', r.name || '（氏名なし）', 'name'));
+        if (r.graduated) n.appendChild(el('span', '卒園', 'grad'));
+        if (f !== orig.get(r.cid)) n.appendChild(el('span', '（' + (orig.get(r.cid) || '未設定') + ' → ' + (f ? refName(f) : '未設定') + '）', 'sub'));
+        tr.appendChild(n);
+        const c = el('td');
+        c.appendChild(el('span', r.cls || '—'));
+        c.appendChild(el('span', r.cid + (r.birthday ? '・' + r.birthday : ''), 'sub'));
+        tr.appendChild(c);
+        tr.addEventListener('click', () => { if (selected.has(r.cid)) selected.delete(r.cid); else selected.add(r.cid); render(); });
+        t.appendChild(tr);
+      });
+      list.appendChild(t);
+    }
+    const nChanged = changedCids().length;
+    $('saveBtn').textContent = 'マスタに保存（変更 ' + nChanged + '件）';
+    $('saveBtn').disabled = busy || nChanged === 0;
+    $('groupBtn').disabled = busy || selected.size < 2;
+    $('ungroupBtn').disabled = busy || ![...selected].some(c => cur.get(c));
+    $('status').textContent = '表示 ' + rows.length + ' 名 / 全 ' + data.rows.length + ' 名';
+  }
+  function renderTabs() {
+    const box = $('tabs');
+    box.textContent = '';
+    TABS.forEach(([key, label]) => {
+      const b = el('button', label);
+      if (tab === key) b.classList.add('on');
+      b.addEventListener('click', () => { tab = key; render(); });
+      box.appendChild(b);
+    });
+  }
+  function renderChips() {
+    const box = $('chips');
+    box.textContent = '';
+    if (!selected.size) { box.style.display = 'none'; return; }
+    box.style.display = '';
+    box.appendChild(el('span', '選択中: ' + selected.size + '名', 'chip count'));
+    [...selected].forEach(cid => {
+      const r = byCid.get(cid);
+      const chip = el('span', null, 'chip');
+      chip.appendChild(el('span', (r ? r.name : cid) + (r && r.graduated ? '（卒園）' : '')));
+      const x = el('button', '×');
+      x.title = '選択を外す';
+      x.addEventListener('click', () => { selected.delete(cid); render(); });
+      chip.appendChild(x);
+      box.appendChild(chip);
+    });
+    const all = el('button', '全解除');
+    all.addEventListener('click', () => { selected.clear(); render(); });
+    box.appendChild(all);
+  }
+  function renderMessages(extra) {
+    const box = $('msgs');
+    box.textContent = '';
+    if (extra) box.appendChild(el('div', extra.text, 'msg ' + extra.cls));
+    [['errors', data && data.errors, '園児マスターにエラーがあります（直すまで保存できません）'], ['warnings', data && data.warnings, '注意']].forEach(([cls, items, title]) => {
+      if (!items || !items.length) return;
+      const d = el('div', null, 'msg ' + cls);
+      d.appendChild(el('div', title + '（' + items.length + ' 件）'));
+      const ul = el('ul');
+      items.slice(0, 20).forEach(t => ul.appendChild(el('li', t)));
+      if (items.length > 20) ul.appendChild(el('li', '…ほか ' + (items.length - 20) + ' 件'));
+      d.appendChild(ul);
+      box.appendChild(d);
+    });
+  }
+
+  // ---- 「1人だけ残る組」を探す（隠れている卒園児も含めた全行で数える） ----
+  function leftovers(next) {
+    const count = new Map();
+    data.rows.forEach(r => { const f = next.get(r.cid); if (f) count.set(f, (count.get(f) || []).concat(r.cid)); });
+    const singles = [];
+    count.forEach((cids, f) => { if (cids.length === 1) singles.push({ ref: f, cid: cids[0] }); });
+    return singles;
+  }
+
+  // ---- グループ化 ----
+  async function groupSelected() {
+    const sel = [...selected];
+    if (sel.length < 2) return;
+    const refs = [...new Set(sel.map(c => cur.get(c)).filter(Boolean))];
+    const existing = refs.filter(f => FID_RE.test(f)).sort();
+    const news = refs.filter(f => NEW_RE.test(f)).sort((a, b) => parseInt(a.slice(4), 10) - parseInt(b.slice(4), 10));
+    const bad = refs.filter(f => !FID_RE.test(f) && !NEW_RE.test(f));
+    if (bad.length) { renderMessages({ cls: 'errors', text: 'family_id の表記ゆれ（' + bad.join('、') + '）がある園児を含んでいます。先に園児マスターで直してください。' }); return; }
+    const target = existing[0] || news[0] || ('NEW_' + (newSeq + 1));
+    if (refs.length >= 2) {
+      const lines = refs.map(f => '・' + refName(f) + ': ' + membersOf(f).map(who).join('、'));
+      if (!await ask('別々の組を、それぞれの全員ごとまとめます。\n\n' + lines.join('\n') + '\n\n残す番号: ' + refName(target) + '\nよろしいですか？', 'まとめる')) return;
+    }
+    const next = new Map(cur);
+    // 2つ以上の組を含むときは、それぞれの組の全員（隠れている卒園児も含む）をまとめる
+    if (refs.length >= 2) data.rows.forEach(r => { if (refs.indexOf(cur.get(r.cid)) !== -1) next.set(r.cid, target); });
+    sel.forEach(c => next.set(c, target));
+    const resultSize = data.rows.filter(r => next.get(r.cid) === target).length;
+    const singles = leftovers(next).filter(s => s.ref !== target && refs.indexOf(s.ref) !== -1);
+    if (singles.length) {
+      if (!await ask('元の組に1人だけ残る園児がいます。この園児の family_id も外します。\n\n' + singles.map(s => '・' + refName(s.ref) + ': ' + who(s.cid)).join('\n') + '\n\nよろしいですか？', '外して続ける')) return;
+      singles.forEach(s => next.set(s.cid, ''));
+    }
+    if (resultSize >= WARN_SIZE) {
+      if (!await ask(refName(target) + ' が ' + resultSize + ' 人の組になります。\n\n' + data.rows.filter(r => next.get(r.cid) === target).map(r => '・' + who(r.cid)).join('\n') + '\n\n間違いありませんか？', 'このまま進める')) return;
+    }
+    if (data.rows.every(r => next.get(r.cid) === cur.get(r.cid))) { renderMessages({ cls: 'warnings', text: '選んだ園児はすでに同じ組です（変更はありません）' }); return; }
+    if (target === 'NEW_' + (newSeq + 1)) newSeq++;
+    cur = next;
+    selected.clear();
+    renderMessages({ cls: 'ok', text: refName(target) + ' に ' + resultSize + ' 名をまとめました（まだ保存していません）' });
+    render();
+  }
+
+  // ---- グループ解除 ----
+  async function ungroupSelected() {
+    const sel = [...selected].filter(c => cur.get(c));
+    if (!sel.length) return;
+    const refs = [...new Set(sel.map(c => cur.get(c)))];
+    const next = new Map(cur);
+    sel.forEach(c => next.set(c, ''));
+    const singles = leftovers(next).filter(s => refs.indexOf(s.ref) !== -1);
+    if (singles.length) {
+      if (!await ask('組に1人だけ残る園児がいます。この園児の family_id も外します。\n\n' + singles.map(s => '・' + refName(s.ref) + ': ' + who(s.cid)).join('\n') + '\n\nよろしいですか？', '外して続ける')) return;
+      singles.forEach(s => next.set(s.cid, ''));
+    }
+    const n = data.rows.filter(r => next.get(r.cid) !== cur.get(r.cid)).length;
+    cur = next;
+    selected.clear();
+    renderMessages({ cls: 'ok', text: n + ' 名の family_id を外しました（まだ保存していません）' });
+    render();
+  }
+
+  // ---- 保存 ----
+  function save() {
+    const cids = changedCids();
+    if (!cids.length || busy) return;
+    busy = true;
+    render();
+    $('status').textContent = '保存中…';
+    const payload = { fingerprint: data.fingerprint, changes: cids.map(c => ({ cid: c, familyRef: cur.get(c) })) };
+    google.script.run
+      .withSuccessHandler(res => { busy = false; load({ cls: 'ok', text: res.message }); })
+      .withFailureHandler(err => { busy = false; render(); renderMessages({ cls: 'errors', text: 'エラー: ' + (err && err.message ? err.message : err) }); window.scrollTo(0, 0); })
+      .saveFamilyManagerChanges(payload);
+  }
+
+  function load(msg) {
+    google.script.run
+      .withSuccessHandler(res => {
+        data = res;
+        orig = new Map(res.rows.map(r => [r.cid, r.family]));
+        cur = new Map(orig);
+        byCid = new Map(res.rows.map(r => [r.cid, r]));
+        selected = new Set();
+        newSeq = 0;
+        renderMessages(msg);
+        render();
+      })
+      .withFailureHandler(err => {
+        $('list').textContent = '';
+        $('list').appendChild(el('div', 'エラー: ' + (err && err.message ? err.message : err), 'empty errors'));
+      })
+      .getFamilyManagerData();
+  }
+
+  $('groupBtn').addEventListener('click', groupSelected);
+  $('ungroupBtn').addEventListener('click', ungroupSelected);
+  $('saveBtn').addEventListener('click', save);
+  $('q').addEventListener('input', () => data && render());
+  $('showGrad').addEventListener('change', () => data && render());
+  $('closeBtn').addEventListener('click', async () => {
+    if (data && changedCids().length && !await ask('保存していない変更が ' + changedCids().length + ' 件あります。保存せずに閉じますか？', '閉じる')) return;
+    google.script.host.close();
+  });
+  load();
+</script>
+</body>
+</html>
