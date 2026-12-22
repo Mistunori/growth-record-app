@@ -203,7 +203,9 @@ function planEnrollRows_(rows, reserved) {
   });
   // 自動採番は「既存データ（園児マスター全行・所属_年度・入力シート）＋同じバッチ内の手入力 ID」の最大値＋1 から
   // （退園者の番号も再利用しない。入力シートにだけ残った ID とも衝突させない）
-  let nextCid = maxNumeric_([...masterIds, ...belongsIds, ...inputIdWhere.keys(), ...batchManual]);
+  // 卒園児の一括削除で消した番号も再利用しない（childIdSequence_）
+  const deletedIds = readDeletedChildIds_();
+  let nextCid = Math.max(childIdSequence_(), maxNumeric_([...masterIds, ...belongsIds, ...inputIdWhere.keys(), ...batchManual]));
   const batchIds = new Map(); // normalizeId_ → 行番号
 
   const nameKey = (name, bd) => normalizeName_(name) + '|' + bd;
@@ -234,6 +236,7 @@ function planEnrollRows_(rows, reserved) {
         cid = normalizeId_(c.value);
         if (masterIds.has(cid)) errs.push(`${where}: child_id ${c.value} は園児マスターにすでにあります（卒園・退園を含む）`);
         else if (belongsIds.has(cid)) errs.push(`${where}: child_id ${c.value} は所属_年度にすでにあります`);
+        else if (deletedIds.has(cid)) errs.push(`${where}: child_id ${c.value} は削除した卒園児が使っていた番号のため使えません`);
         if (inputIdWhere.has(cid)) errs.push(`${where}: child_id ${c.value} は入力シートにすでにあります（${inputIdWhere.get(cid)}）`);
       }
     }

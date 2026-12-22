@@ -1,0 +1,404 @@
+/**
+ * graduate-delete-code.gs
+ * 卒園児の記録の一括削除（モーダル画面 graduate-delete-dialog で選択 → 確認 → 削除）
+ *
+ * - 公開関数（末尾 _ なし）はすべて冒頭で requireAdmin_() を通す。画面には token・parent_url・QRコードURL を送らない。
+ * - 削除できるのは、園児マスターの「在園／卒園」が「卒園」の園児だけ（空欄や在園はサーバー側でも拒否する）。
+ * - 削除は行ごと（deleteRows）。園児マスターの QRコード列・AutoCrat 列のセルには書き込まない。ほかの園児の行はそのまま。
+ * - 進め方: 削除ログに「処理中」と child_id を記録 → 残る兄弟の後始末（family_id・sibling_*）→ 縦持ちログ → 入力シート
+ *   → 所属_年度 → 新入園_登録 → 兄弟スナップショット → 園児マスター（最後）→ 削除ログを「完了」に。
+ *   どこで止まっても、画面を開き直すと同じ園児の続きから再開できる（すでに消えた行は飛ばすだけ）。
+ * - 削除した child_id は新入園の採番で再利用しない（CHILD_ID_SEQ と削除ログを enroll-code が見る）。
+ * - 自動では消せないもの: AutoCrat の PDF、スプレッドシートのコピー、変更履歴、対象外のシート（控えなど）。画面で案内する。
+ */
+
+/************ 設定 ************/
+const SHEET_GRAD_DELETE_LOG = '卒園児_削除ログ'; // child_id と日時だけ。氏名などは残さない
+const GRAD_DELETE_LOG_HEADERS = ['child_id', '状態', '開始日時', '完了日時'];
+const GRAD_DELETE_IN_PROGRESS = '処理中';
+const GRAD_DELETE_DONE = '完了';
+const GRAD_DELETE_MAX = 60;                      // 1回に削除できる人数（実行時間の上限に収めるため）
+const CHILD_ID_SEQ_PROP = 'CHILD_ID_SEQ';        // これまでに使った child_id の最大番号（削除した番号を再利用しない）
+
+/************ 画面 ************/
+function openGraduateDeleteDialog() {
+  requireAdmin_();
+  const html = HtmlService.createTemplateFromFile('graduate-delete-dialog').evaluate().setWidth(760).setHeight(640);
+  SpreadsheetApp.getUi().showModalDialog(html, '卒園児の記録を削除');
+}
+
+/** 一覧に出す卒園児と、途中で止まっている削除の child_id */
+function getGraduateDeleteData() {
+  requireAdmin_();
+  const m = readMasterRows_();
+  if (m.idx.status === -1) throw new Error(`園児マスターに「${COL_STATUS}」列がありません。`);
+  const lastFy = readLastFyMap_();
+  return {
+    max: GRAD_DELETE_MAX,
+    pending: pendingGradDeleteIds_(),
+    rows: m.rows.filter(r => r.graduated)
+      .map(r => Object.assign(childInfo_(r), { lastFy: lastFy.get(r.cid) || null })),
+  };
+}
+
+/** 所属_年度から child_id → 最後の年度 */
+function readLastFyMap_() {
+  const map = new Map();
+  const sh = getSS_().getSheetByName(SHEET_BELONGS);
+  if (!sh) return map;
+  const v = sh.getDataRange().getValues();
+  const h = v[0].map(x => String(x).trim());
+  const ci = h.indexOf('child_id'), fi = h.indexOf('fy');
+  if (ci === -1 || fi === -1) return map;
+  for (let i = 1; i < v.length; i++) {
+    const raw = String(v[i][ci] == null ? '' : v[i][ci]).trim();
+    const fy = Number(v[i][fi]);
+    if (!raw || !fy) continue;
+    const cid = normalizeId_(raw);
+    map.set(cid, Math.max(map.get(cid) || 0, fy));
+  }
+  return map;
+}
+
+function previewGraduateDelete(cids) {
+  requireAdmin_();
+  const p = planGraduateDelete_(cids);
+  return {
+    errors: p.errors,
+    warnings: p.warnings,
+    fingerprint: p.fingerprint,
+    canApply: p.errors.length === 0,
+    resume: p.resume,
+    items: p.items,
+    affected: p.affected.map(a => a.message),
+    others: p.others,
+  };
+}
+
+/************ 削除計画（書き込みはしない） ************/
+function planGraduateDelete_(rawCids) {
+  if (!Array.isArray(rawCids) || rawCids.length === 0) throw new Error('削除する園児が選ばれていません。');
+  const ids = [...new Set(rawCids.map(c => {
+    const s = typeof c === 'string' || typeof c === 'number' ? String(c).trim() : '';
+    if (!s) throw new Error('child_id の指定が正しくありません。画面を開き直してください。');
+    return normalizeId_(s);
+  }))].sort(compareCid_);
+  const pending = pendingGradDeleteIds_();
+  const resume = pending.length > 0;
+  if (!resume && ids.length > GRAD_DELETE_MAX) throw new Error(`一度に削除できるのは ${GRAD_DELETE_MAX} 名までです。`);
+
+  const errors = [];
+  const warnings = [];
+  if (resume && JSON.stringify(ids) !== JSON.stringify(pending)) {
+    errors.push(`途中で止まった削除があります（child_id: ${pending.join('、')}）。画面を開き直して、先に続きを済ませてください。`);
+  }
+
+  const m = readMasterRows_();
+  if (m.idx.status === -1) errors.push(`園児マスターに「${COL_STATUS}」列がありません`);
+  const idSet = new Set(ids);
+  const targets = [];
+  ids.forEach(cid => {
+    const rows = m.rows.filter(r => r.cid === cid);
+    if (rows.length === 0) {
+      if (!resume) errors.push(`園児マスターにない child_id です: ${cid}`);
+      return;
+    }
+    if (rows.length > 1) { errors.push(`園児マスターの child_id が重複しています: ${cid}（${rows.map(r => r.rowNum + '行目').join('、')}）`); return; }
+    if (!rows[0].graduated) {
+      errors.push(`${cid} ${normalizeName_(rows[0].name)}: 「${COL_STATUS}」が「${STATUS_GRADUATED}」ではないため削除できません` +
+        (resume ? `。削除をやめる場合は「${SHEET_GRAD_DELETE_LOG}」シートのこの園児の行を消してください` : ''));
+      return;
+    }
+    targets.push(rows[0]);
+  });
+
+  // 登録が終わっていない新入園の行に使われている child_id は消さない
+  let unfinished = [];
+  try { unfinished = pendingEnrollRows_(); } catch (e) { errors.push(e.message); }
+  unfinished.forEach(r => {
+    if (r.recordedCid && idSet.has(normalizeId_(r.recordedCid))) errors.push(`${normalizeId_(r.recordedCid)}: ${SHEET_ENROLL} ${r.rowNum}行目の登録が終わっていません。先に登録を済ませてください`);
+  });
+
+  // 各シートの対象行を数える
+  const specs = gradDeleteSpecs_();
+  const counts = new Map(ids.map(cid => [cid, { inputs: [], months: 0, belongs: 0, enroll: 0 }]));
+  specs.forEach(s => {
+    if (s.col === -1) {
+      warnings.push(`「${s.sh.getName()}」に child_id の見出しが見つからないため、このシートの行は削除できません。手作業で確認してください`);
+      return;
+    }
+    findRowsByCid_(s, idSet).forEach(({ cid }) => {
+      const c = counts.get(cid);
+      if (s.kind === 'input') c.inputs.push(s.sh.getName());
+      else if (s.kind === 'log') c.months++;
+      else if (s.kind === 'belongs') c.belongs++;
+      else if (s.kind === 'enroll') c.enroll++;
+    });
+  });
+
+  // 書き込めないシートがあると途中で止まるので、始める前に確かめる
+  [m.sh, ...specs.filter(s => s.col !== -1).map(s => s.sh)].forEach(sh => {
+    if (!canEditSheet_(sh)) errors.push(`「${sh.getName()}」は保護されていて、このアカウントでは行を削除できません`);
+  });
+
+  const affected = planSiblingCleanup_(m, targets, idSet);
+  const others = scanOtherSheets_(m, targets, specs);
+
+  const docUrlCol = m.header.findIndex(h => /^Merged Doc URL/i.test(h));
+  const items = ids.map(cid => {
+    const row = targets.find(r => r.cid === cid);
+    const c = counts.get(cid);
+    const url = row && docUrlCol !== -1 ? String(m.values[row.rowNum - 1][docUrlCol] || '').trim() : '';
+    return Object.assign(row ? childInfo_(row) : { child_id: cid, name: '', class: '', birthday: '' }, c, {
+      inputs: [...new Set(c.inputs)],
+      pdfUrl: /^https:\/\/(docs|drive)\.google\.com\//.test(url) ? url : '',
+    });
+  });
+
+  const fingerprint = sha256Hex_({
+    kind: 'graduateDelete',
+    ids, resume,
+    master: m.rows.map(r => [r.rowNum, r.cid, r.name, r.token, r.graduated, r.familyRaw]),
+    items,
+    affected: affected.map(a => [a.rowNum, a.col]),
+  });
+  return { errors, warnings, ids, idSet, resume, m, targets, items, affected, others, fingerprint };
+}
+
+/** 園児マスター以外で、対象の行を消すシートの一覧（headerRow は1始まり、col は0始まりで見つからなければ -1） */
+function gradDeleteSpecs_() {
+  const ss = getSS_();
+  const specs = [];
+  const add = (kind, name, header) => {
+    const sh = ss.getSheetByName(name);
+    if (!sh || sh.getLastRow() < 2) return;
+    const squash = x => String(x == null ? '' : x).replace(/\s+/g, '');
+    const head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(squash);
+    specs.push({ kind, sh, headerRow: 1, col: head.indexOf(squash(header)) });
+  };
+  add('log', SHEET_LOG, 'child_id');
+  getInputSheets_().forEach(sh => {
+    const values = sh.getDataRange().getValues();
+    const h = findHeaderRowIndex_(values);
+    specs.push({ kind: 'input', sh, headerRow: h + 1, col: h < 0 ? -1 : values[h].indexOf('child_id') });
+  });
+  add('belongs', SHEET_BELONGS, 'child_id');
+  add('enroll', SHEET_ENROLL, '登録した child_id');
+  add('snapshot', SHEET_SIBLING_SNAPSHOT, 'child_id');
+  return specs;
+}
+
+/** シートの child_id 列から対象の行を探す。空欄は対象にしない（normalizeId_ は空欄を '0' にするため先に除く） */
+function findRowsByCid_(spec, idSet) {
+  const first = spec.headerRow + 1;
+  const last = spec.sh.getLastRow();
+  if (last < first) return [];
+  const out = [];
+  spec.sh.getRange(first, spec.col + 1, last - first + 1, 1).getValues().forEach(([v], i) => {
+    if (isBlankValue_(v)) return;
+    const cid = normalizeId_(v);
+    if (idSet.has(cid)) out.push({ rowNum: first + i, cid });
+  });
+  return out;
+}
+
+function canEditSheet_(sh) {
+  return [SpreadsheetApp.ProtectionType.SHEET, SpreadsheetApp.ProtectionType.RANGE]
+    .every(t => sh.getProtections(t).every(p => p.canEdit()));
+}
+
+/**
+ * 残る兄弟の行で空にするセル。
+ * - 対象を除くと1人だけになる組の family_id（1人だけの組は整合性エラーになるため）
+ * - 対象の token が入っている旧 sibling_token_n と、その隣の sibling_name_n（保護者画面では使っていない古い控え。列が無ければ何もしない）
+ */
+function planSiblingCleanup_(m, targets, idSet) {
+  const out = [];
+  const who = r => `${r.cid} ${normalizeName_(r.name)}`;
+  validateFamilies_(m.rows).families.forEach((members, fid) => {
+    const gone = members.filter(r => idSet.has(r.cid));
+    const rest = members.filter(r => !idSet.has(r.cid));
+    if (!gone.length || !rest.length) return;
+    if (rest.length === 1) {
+      out.push({ rowNum: rest[0].rowNum, cid: rest[0].cid, col: m.idx.family,
+        message: `${who(rest[0])}: 兄弟の組（${fid}）が1人だけになるため、family_id を外します` });
+    }
+  });
+  const tokenOwner = new Map(targets.filter(r => r.token).map(r => [r.token, r]));
+  m.rows.forEach(r => {
+    if (idSet.has(r.cid)) return;
+    [1, 2].forEach(n => {
+      const ti = m.header.indexOf('sibling_token_' + n), ni = m.header.indexOf('sibling_name_' + n);
+      if (ti === -1) return;
+      const owner = tokenOwner.get(String(m.values[r.rowNum - 1][ti] || '').trim());
+      if (!owner) return;
+      const message = `${who(r)}: 古い兄弟欄（sibling_${n}）に残る ${normalizeName_(owner.name)} の情報を消します`;
+      if (ni !== -1) out.push({ rowNum: r.rowNum, cid: r.cid, col: ni, message });
+      out.push({ rowNum: r.rowNum, cid: r.cid, col: ti, message });
+    });
+  });
+  // 同じ内容の案内（名前と token の2セル分）は1つにまとめて表示する
+  const seen = new Set();
+  out.forEach(a => { if (seen.has(a.message)) a.message = ''; else seen.add(a.message); });
+  return out;
+}
+
+/** 自動では消さないシート（控え・コピーなど）に、対象の氏名か token が残っていないか調べる。[{ sheet, count }] */
+function scanOtherSheets_(m, targets, specs) {
+  if (!targets.length) return [];
+  const handled = new Set([SHEET_MASTER, SHEET_LOG, SHEET_INTEGRITY_REPORT, SHEET_GRAD_DELETE_LOG, ...specs.map(s => s.sh.getName())]);
+  const targetIds = new Set(targets.map(r => r.cid));
+  const restNames = new Set(m.rows.filter(r => !targetIds.has(r.cid)).map(r => normalizeName_(r.name)));
+  const names = new Set(targets.map(r => normalizeName_(r.name)).filter(n => n && !restNames.has(n))); // 同姓同名が残る場合は数えない
+  const tokens = targets.map(r => r.token).filter(Boolean);
+  const out = [];
+  getSS_().getSheets().forEach(sh => {
+    if (handled.has(sh.getName()) || sh.getLastRow() < 1) return;
+    let count = 0;
+    sh.getDataRange().getValues().forEach(row => {
+      if (row.some(v => typeof v === 'string' && v !== '' && (names.has(normalizeName_(v)) || tokens.some(t => v.indexOf(t) !== -1)))) count++;
+    });
+    if (count) out.push({ sheet: sh.getName(), count });
+  });
+  return out;
+}
+
+/************ 削除（書き込み） ************/
+function applyGraduateDelete(fingerprint, cids) {
+  requireAdmin_();
+  return withDocumentLock_(() => {
+    const p = planGraduateDelete_(cids);
+    if (p.errors.length) throw new Error('エラーがあるため削除しませんでした。\n' + formatErrorList_(p.errors));
+    if (p.fingerprint !== fingerprint) throw new Error('確認した後にシートの内容が変更されました。何も削除していません。もう一度確認からやり直してください。');
+
+    // 1. 番号の再利用を防ぐ値を残し、削除ログに「処理中」を書いてから消し始める
+    raiseIdSequences_(p.m);
+    if (!p.resume) startGradDeleteLog_(p.ids);
+    SpreadsheetApp.flush();
+
+    const emptied = [];
+    try {
+      // 2. 残る兄弟の後始末（対象の token を使うので、園児マスターの行を消す前に行う）
+      p.affected.forEach(a => {
+        if (isProtectedHeader_(p.m.header[a.col])) throw new Error(`「${p.m.header[a.col]}」は書き込まない列です`);
+        p.m.sh.getRange(a.rowNum, a.col + 1).setValue('');
+      });
+      SpreadsheetApp.flush();
+
+      // 3. 園児マスター以外の行 → 4. 園児マスターの行（途中で止まっても、再開画面で氏名を確認できるように最後）
+      gradDeleteSpecs_().filter(s => s.col !== -1).forEach(s => {
+        const n = deleteRowsByCid_(s, p.idSet);
+        if (s.kind === 'input' && n > 0 && !hasAnyCid_(s)) emptied.push(s.sh.getName());
+      });
+      deleteRowsByCid_({ kind: 'master', sh: p.m.sh, headerRow: 1, col: p.m.idx.child }, p.idSet);
+      finishGradDeleteLog_(p.idSet);
+      SpreadsheetApp.flush();
+    } catch (e) {
+      throw new Error(`削除の途中で止まりました。原因を直してから「🎓 卒園児 → 卒園児の記録を削除」を開くと、同じ園児の続きから再開できます。\n${e.message}`);
+    }
+
+    // 5. 整合性チェック（前回の結果シートに残る氏名も、ここで書き直されて消える）。失敗しても削除は終わっている
+    let integrity;
+    try {
+      const r = writeIntegrityReport_();
+      integrity = r.total === 0 ? '整合性チェック: 問題は見つかりませんでした。'
+        : `整合性チェック: ${r.total} 件（${Object.keys(r.counts).map(k => `${k} ${r.counts[k]}件`).join('、')}）。「${SHEET_INTEGRITY_REPORT}」シートを確認してください。今回の削除と関係のないものも含みます。`;
+    } catch (e) {
+      integrity = `整合性チェックは実行できませんでした（${e.message}）。メニューの「📋 管理 → 整合性チェック」で確認してください。`;
+    }
+    return { message: `${p.ids.length} 名の記録を削除しました。`, integrity, emptiedSheets: emptied, others: p.others };
+  });
+}
+
+/**
+ * 対象の行を下から順に、連続する行をまとめて削除する。削除した行数を返す。
+ * 消す直前に child_id を読み直し、違う行になっていたら（人が同時に行を動かしたなど）消さずに止める。
+ */
+function deleteRowsByCid_(spec, idSet) {
+  const sh = spec.sh;
+  const rows = findRowsByCid_(spec, idSet).map(x => x.rowNum);
+  if (!rows.length) return 0;
+  // 見出しなどの固定行だけになる削除はスプレッドシートが拒否するため、空行を1つ足しておく
+  if (sh.getMaxRows() - rows.length <= Math.max(sh.getFrozenRows(), spec.headerRow)) sh.insertRowsAfter(sh.getMaxRows(), 1);
+  const groups = [];
+  rows.forEach(r => {
+    const g = groups[groups.length - 1];
+    if (g && g.start + g.n === r) g.n++;
+    else groups.push({ start: r, n: 1 });
+  });
+  groups.reverse().forEach(g => {
+    const now = sh.getRange(g.start, spec.col + 1, g.n, 1).getValues();
+    if (!now.every(([v]) => !isBlankValue_(v) && idSet.has(normalizeId_(v)))) {
+      throw new Error(`「${sh.getName()}」の行が処理中に動いたため、止めました`);
+    }
+    sh.deleteRows(g.start, g.n);
+  });
+  SpreadsheetApp.flush();
+  return rows.length;
+}
+
+function hasAnyCid_(spec) {
+  const n = spec.sh.getLastRow() - spec.headerRow;
+  return n > 0 && spec.sh.getRange(spec.headerRow + 1, spec.col + 1, n, 1).getValues().some(([v]) => !isBlankValue_(v));
+}
+
+/************ 番号の再利用防止 ************/
+/** 今ある child_id・family_id の最大番号をスクリプトプロパティに残す（下げることはない） */
+function raiseIdSequences_(m) {
+  const props = PropertiesService.getScriptProperties();
+  const raise = (key, max) => { if (max > Number(props.getProperty(key) || 0)) props.setProperty(key, String(max)); };
+  const inputIds = scanInputSheets_(getInputSheets_()).rows.map(r => r.cid);
+  raise(CHILD_ID_SEQ_PROP, maxNumeric_([...m.rows.map(r => r.cid), ...readBelongsChildIds_(), ...inputIds]));
+  raise(FAMILY_ID_SEQ_PROP, m.rows.reduce((max, r) => {
+    const c = checkFamilyId_(r.familyRaw);
+    return c.ok ? Math.max(max, Number(c.value.slice(1))) : max;
+  }, 0));
+}
+
+/** これまでに使った child_id の最大番号（削除済みを含む） */
+function childIdSequence_() {
+  return Math.max(Number(PropertiesService.getScriptProperties().getProperty(CHILD_ID_SEQ_PROP)) || 0, maxNumeric_(readDeletedChildIds_()));
+}
+
+/** 削除ログにある child_id */
+function readDeletedChildIds_() { return new Set(readGradDeleteLog_().map(r => r.cid)); }
+
+/************ 削除ログ ************/
+function readGradDeleteLog_() {
+  const sh = getSS_().getSheetByName(SHEET_GRAD_DELETE_LOG);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues()
+    .map(([cid, status], i) => ({ rowNum: i + 2, blank: isBlankValue_(cid), cid: normalizeId_(cid), status: String(status).trim() }))
+    .filter(r => !r.blank);
+}
+
+function pendingGradDeleteIds_() {
+  return [...new Set(readGradDeleteLog_().filter(r => r.status === GRAD_DELETE_IN_PROGRESS).map(r => r.cid))].sort(compareCid_);
+}
+
+function gradDeleteNow_() { return Utilities.formatDate(new Date(), getSS_().getSpreadsheetTimeZone(), 'yyyy-MM-dd HH:mm'); }
+
+function startGradDeleteLog_(ids) {
+  const ss = getSS_();
+  let sh = ss.getSheetByName(SHEET_GRAD_DELETE_LOG);
+  if (!sh) sh = ss.insertSheet(SHEET_GRAD_DELETE_LOG);
+  const width = GRAD_DELETE_LOG_HEADERS.length;
+  if (sh.getLastRow() < 1) { sh.getRange(1, 1, 1, width).setValues([GRAD_DELETE_LOG_HEADERS]); sh.setFrozenRows(1); }
+  const first = sh.getLastRow() + 1;
+  const lack = first + ids.length - 1 - sh.getMaxRows();
+  if (lack > 0) sh.insertRowsAfter(sh.getMaxRows(), lack);
+  const at = gradDeleteNow_();
+  const range = sh.getRange(first, 1, ids.length, width);
+  range.setNumberFormat('@');
+  range.setValues(ids.map(cid => [cid, GRAD_DELETE_IN_PROGRESS, at, '']));
+}
+
+function finishGradDeleteLog_(idSet) {
+  const sh = getSS_().getSheetByName(SHEET_GRAD_DELETE_LOG);
+  const at = gradDeleteNow_();
+  readGradDeleteLog_().forEach(r => {
+    if (r.status !== GRAD_DELETE_IN_PROGRESS || !idSet.has(r.cid)) return;
+    sh.getRange(r.rowNum, 2).setValue(GRAD_DELETE_DONE);
+    sh.getRange(r.rowNum, 4).setValue(at);
+  });
+}
