@@ -628,11 +628,7 @@ function masterFindByToken_(values, token) {
   const bi = head.indexOf('birthday'), gi = head.indexOf('gender');
   for (let i=1; i<values.length; i++) {
     if (values[i][ti] === token) {
-      const sibs = [];
-      const sn1 = head.indexOf('sibling_name_1'), st1 = head.indexOf('sibling_token_1');
-      const sn2 = head.indexOf('sibling_name_2'), st2 = head.indexOf('sibling_token_2');
-      if (st1 !== -1 && values[i][st1]) sibs.push({ name: String((sn1 !== -1 && values[i][sn1]) || '兄弟1'), token: String(values[i][st1]) });
-      if (st2 !== -1 && values[i][st2]) sibs.push({ name: String((sn2 !== -1 && values[i][sn2]) || '兄弟2'), token: String(values[i][st2]) });
+      const sibs = siblingsFromFamilyId_(values, i);
 
       let birthday = null;
       if (bi !== -1 && values[i][bi]) {
@@ -662,6 +658,92 @@ function masterFindByToken_(values, token) {
     }
   }
   return null;
+}
+
+/************ 兄弟（family_id から作る） ************/
+/**
+ * 保護者画面に出す兄弟を family_id 列から集める（人数の上限なし）。
+ * - family_id は前後の空白を除いた完全一致。空欄同士は紐付けない。
+ * - 自分自身（同じ行・同じ token）と、token が空欄の兄弟は除く。在園／卒園の状態は見ない。
+ * - family_id 列が無ければ兄弟なし（[]）。
+ * 返り値は従来と同じ [{ name, token }]。
+ */
+function siblingsFromFamilyId_(values, selfIndex) {
+  const rows = masterRowsForFamily_(values);
+  if (!rows) return [];
+  const self = rows.find(r => r.rowNum === selfIndex + 1);
+  if (!self) return [];
+  return familyMembersOf_(rows, self.familyRaw)
+    .filter(r => r.rowNum !== self.rowNum && r.token !== '' && r.token !== self.token)
+    .map(r => ({ name: siblingDisplayName_(r), token: r.token }));
+}
+
+/** 園児マスターの値から、兄弟判定に使う項目だけの行を作る。family_id 列が無ければ null */
+function masterRowsForFamily_(values) {
+  const head = (values[0] || []).map(h => String(h).trim());
+  const fi = head.indexOf('family_id');
+  if (fi === -1) return null;
+  const ci = head.indexOf('child_id'), ni = head.indexOf('name'), ti = head.indexOf('token'), bi = head.indexOf('birthday');
+  const cell = (r, i) => (i === -1 || r[i] == null ? '' : r[i]);
+  const rows = [];
+  for (let i = 1; i < values.length; i++) {
+    const r = values[i];
+    rows.push({
+      rowNum: i + 1,
+      cid: String(cell(r, ci)).trim(),
+      name: String(cell(r, ni)),
+      token: String(cell(r, ti)).trim(),
+      birthday: cell(r, bi),
+      familyRaw: String(cell(r, fi)),
+    });
+  }
+  return rows;
+}
+
+/**
+ * 同じ family_id（前後の空白を除いて完全一致、空欄は対象外）の行を、
+ * 生年月日の早い順 → child_id 順に並べて返す。rows の各行は familyRaw / birthday / cid を持つ。
+ */
+function familyMembersOf_(rows, familyId) {
+  const fid = String(familyId == null ? '' : familyId).trim();
+  if (fid === '') return [];
+  return rows
+    .filter(r => String(r.familyRaw == null ? '' : r.familyRaw).trim() === fid)
+    .slice()
+    .sort((a, b) => {
+      const ka = birthdaySortKey_(a.birthday), kb = birthdaySortKey_(b.birthday);
+      if (ka !== kb) {
+        if (ka === null) return 1;
+        if (kb === null) return -1;
+        return ka - kb;
+      }
+      return compareChildIdForSort_(a.cid, b.cid);
+    });
+}
+
+/** 生年月日を並べ替え用の数値（yyyymmdd）にする。Date と 'yyyy-MM-dd'・'yyyy/M/d' に対応。空欄・読めない値は null */
+function birthdaySortKey_(v) {
+  if (v instanceof Date) {
+    if (isNaN(v.getTime())) return null;
+    return v.getFullYear() * 10000 + (v.getMonth() + 1) * 100 + v.getDate();
+  }
+  const m = String(v == null ? '' : v).trim().match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  if (!m) return null;
+  const mo = Number(m[2]), d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  return Number(m[1]) * 10000 + mo * 100 + d;
+}
+
+/** child_id の比較。両方とも数字だけなら数値として、それ以外は文字列（数字部分は数値扱い）で比べる */
+function compareChildIdForSort_(a, b) {
+  const sa = String(a == null ? '' : a).trim(), sb = String(b == null ? '' : b).trim();
+  if (/^\d+$/.test(sa) && /^\d+$/.test(sb)) return Number(sa) - Number(sb);
+  return sa.localeCompare(sb, undefined, { numeric: true });
+}
+
+/** 兄弟タブに出す名前: name から空白（半角・全角）と不可視文字（\u200B-\u200F, \uFEFF）を除く。空なら「兄弟」 */
+function siblingDisplayName_(row) {
+  return normalizeName_(row && row.name) || '兄弟';
 }
 
 /** 月齢計算: 生年月日("YYYY-MM-DD")と測定月("YYYY-MM")から月齢を返す */
