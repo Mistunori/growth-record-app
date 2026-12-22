@@ -29,7 +29,6 @@ const colOf = (e, name) => masterGrid(e)[0].indexOf(name);
 // ---- family_id 初期付与 ----
 {
   const e = env();
-  e.saveSiblingSnapshot();
   const p = e.previewFamilyIdInit();
   assert.deepStrictEqual(p.errors, []);
   assert.strictEqual(p.canApply, true);
@@ -49,6 +48,12 @@ const colOf = (e, name) => masterGrid(e)[0].indexOf(name);
   assert.deepStrictEqual(s.errors, []);
   assert.strictEqual(s.canApply, false);
   assert.match(s.summary, /変更はありません/);
+  // 保護者画面の兄弟（family_id 由来）が旧 sibling_token と token 集合で一致する。名前は family_id 側で正規化される
+  const v = e.verifyFamilyIdSiblings_(masterGrid(e));
+  assert.deepStrictEqual(v.diffs, []);
+  assert.strictEqual(v.checked, 8);
+  assert(v.infoOnly.length > 0, '既存の sibling_name（名前だけ）とはタブ名が変わる');
+  e.saveSiblingSnapshot();
   e.compareSiblingSnapshot();
   assert.match(e.alerts.at(-1), /差分 0 件/);
   // 2回目の初期付与はできない
@@ -119,7 +124,7 @@ const colOf = (e, name) => masterGrid(e)[0].indexOf(name);
 for (const email of ['', 'staff@example.com']) {
   const e = env({ email });
   for (const fn of ['previewFamilyIdInit', 'applyFamilyIdInit', 'previewSiblingSync', 'applySiblingSync', 'openSiblingSyncDialog',
-    'openFamilyIdInitDialog', 'saveSiblingSnapshot', 'compareSiblingSnapshot', 'runIntegrityCheck', 'protectInputKeyColumns']) {
+    'openFamilyIdInitDialog', 'saveSiblingSnapshot', 'compareSiblingSnapshot', 'verifyFamilyIdSiblings', 'runIntegrityCheck', 'protectInputKeyColumns']) {
     assert.throws(() => e[fn]('x'), /(取得できません|管理者のみ)/, fn);
   }
 }

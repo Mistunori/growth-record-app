@@ -423,6 +423,72 @@ function compareSiblingSnapshot() {
     ui.ButtonSet.OK);
 }
 
+/************ 移行検証: sibling_token と family_id の兄弟が一致するか ************/
+/**
+ * 全園児について「sibling_token_1/2 から得られる兄弟 token の集合」と
+ * 「family_id から得られる兄弟 token の集合（保護者画面と同じ masterFindByToken_ の結果）」を比べる。読み取り専用。
+ * token の過不足は差分として報告し、名前・並び順の違いは想定内として件数と例だけ示す。token は画面に出さない。
+ */
+function verifyFamilyIdSiblings() {
+  requireAdmin_();
+  const ui = SpreadsheetApp.getUi();
+  const values = getSS_().getSheetByName(SHEET_MASTER).getDataRange().getValues();
+  const r = verifyFamilyIdSiblings_(values);
+  if (r.error) { ui.alert('family_id の兄弟チェック', r.error, ui.ButtonSet.OK); return; }
+  const lines = [];
+  if (r.diffs.length === 0) lines.push(`token の差分 0 件（${r.checked} 名すべて一致）`);
+  else lines.push(`token の差分 ${r.diffs.length} 件（${r.checked} 名中）`, '', formatErrorList_(r.diffs.map(d => d.message)));
+  if (r.infoOnly.length) {
+    lines.push('', `参考: 名前・並び順だけ違う ${r.infoOnly.length} 名（想定内。対応は不要です）`,
+      formatErrorList_(r.infoOnly.map(d => d.message), 10));
+  }
+  ui.alert('family_id の兄弟チェック', lines.join('\n'), ui.ButtonSet.OK);
+}
+
+function verifyFamilyIdSiblings_(values) {
+  const head = values[0].map(h => String(h).trim());
+  const ti = head.indexOf('token'), ci = head.indexOf('child_id'), ni = head.indexOf('name');
+  const st = ['sibling_token_1', 'sibling_token_2'].map(h => head.indexOf(h));
+  const sn = ['sibling_name_1', 'sibling_name_2'].map(h => head.indexOf(h));
+  if (ti === -1 || ci === -1) return { error: '園児マスターに child_id または token 列がありません。' };
+  if (st.every(i => i === -1)) return { error: '園児マスターに sibling_token_1/2 列がないため、比較できません。' };
+  if (head.indexOf(COL_FAMILY) === -1) return { error: '園児マスターに family_id 列がありません。先に「family_id 初期付与」を実行してください。' };
+  const nameOfToken = new Map();
+  for (let i = 1; i < values.length; i++) {
+    const t = String(values[i][ti] || '').trim();
+    if (t) nameOfToken.set(t, `${normalizeId_(values[i][ci])} ${normalizeName_(values[i][ni])}`);
+  }
+  const who = t => nameOfToken.get(t) || '（園児マスターに無い token）';
+  const diffs = [], infoOnly = [];
+  let checked = 0;
+  for (let i = 1; i < values.length; i++) {
+    const token = values[i][ti];
+    if (!String(token || '').trim()) continue;
+    const found = masterFindByToken_(values, token);
+    if (!found) continue;
+    checked++;
+    const label = `${normalizeId_(values[i][ci])} ${normalizeName_(values[i][ni])}`;
+    const oldList = st.map((c, k) => ({ token: c === -1 ? '' : String(values[i][c] || '').trim(), name: sn[k] === -1 ? '' : String(values[i][sn[k]] || '') }))
+      .filter(x => x.token !== '');
+    const newList = found.siblings;
+    const oldSet = new Set(oldList.map(x => x.token)), newSet = new Set(newList.map(x => x.token));
+    const missing = [...oldSet].filter(t => !newSet.has(t));
+    const extra = [...newSet].filter(t => !oldSet.has(t));
+    if (missing.length || extra.length) {
+      const parts = [];
+      if (missing.length) parts.push('family_id で消える兄弟: ' + missing.map(who).join('、'));
+      if (extra.length) parts.push('family_id で増える兄弟: ' + extra.map(who).join('、'));
+      diffs.push({ cid: normalizeId_(values[i][ci]), missing: missing.length, extra: extra.length, message: `${label}（${parts.join(' / ')}）` });
+      continue;
+    }
+    const sameNames = oldList.length === newList.length && oldList.every((x, k) => x.token === newList[k].token && x.name === newList[k].name);
+    if (!sameNames) {
+      infoOnly.push({ cid: normalizeId_(values[i][ci]), message: `${label}: ${oldList.map(x => x.name || '兄弟').join('・')} → ${newList.map(x => x.name).join('・')}` });
+    }
+  }
+  return { checked, diffs, infoOnly };
+}
+
 function computeSiblingHashes_() {
   const values = getSS_().getSheetByName(SHEET_MASTER).getDataRange().getValues();
   const head = values[0].map(h => String(h).trim());

@@ -39,6 +39,7 @@ function onOpen() {
     .addSeparator()
     .addItem('スナップショット保存', 'saveSiblingSnapshot')
     .addItem('スナップショットと比較', 'compareSiblingSnapshot')
+    .addItem('family_id の兄弟チェック（旧リンクと比較）', 'verifyFamilyIdSiblings')
     .addSeparator()
     .addItem('family_id 初期付与（最初の1回だけ）', 'openFamilyIdInitDialog')
     .addToUi();
