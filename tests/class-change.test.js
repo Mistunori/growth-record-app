@@ -142,6 +142,70 @@ for (const formula of [false, true]) {
   assert.deepStrictEqual(b.find(r => r[0] === '1' && r[2] === FY + 1), ['1', formula ? '' : '山田 太郎', FY + 1, 'ミント1']);
 }
 
+// ---- 年度末: 同じシートへ移しつつ、園児ごとにクラス名を分ける。再開・fingerprint も同じ ----
+{
+  const S = '入力_月次_オリーブ', from = '入力_月次_ミモザ';
+  const classWorld = () => {
+    const e = world();
+    ['1', '2', '3', '4'].forEach(c => { const cls = c < '3' ? 'ミモザ1' : 'ミモザ2'; master(e, c)[2] = cls; g(e, '所属_年度').filter(r => r[0] === c && r[1] === FY).forEach(r => { r[2] = cls; }); });
+    e.addSheet(from, [['ミモザ'], IH, inp('1', '山田 太郎', 'ミモザ1', 90, 12), inp('2', '佐藤 花', 'ミモザ1', 91, 12), inp('3', '鈴木 次郎', 'ミモザ2', 92, 12), inp('4', '田中 三葉', 'ミモザ2', 93, 12)]);
+    e.addSheet(S, [['オリーブ'], IH]);
+    g(e, '入力_月次_ミント').length = 2;
+    g(e, '入力_月次_ラズベリー').length = 2;
+    return e;
+  };
+  // 元クラスをまたいで組を入れ替える: 1・3 → オリーブ1、2・4 → オリーブ2
+  const to = { 1: 'オリーブ1', 2: 'オリーブ2', 3: 'オリーブ1', 4: 'オリーブ2' };
+  const req = (over = {}) => ({ mode: 'year', fy: FY + 1, items: [...['1', '2', '3', '4'].map(cid => ({ cid, sheet: S, to: to[cid], ...(over[cid] || {}) })), { cid: '5', sheet: '卒園', to: '' }] });
+  const check = e => {
+    ['1', '2', '3', '4'].forEach(c => {
+      assert.strictEqual(master(e, c)[2], to[c]);
+      assert.deepStrictEqual(belongs(e, c).filter(b => b[0] === FY + 1), [[FY + 1, to[c]]]);
+      assert(belongs(e, c).some(b => b[0] === FY && /^ミモザ/.test(b[1])), '今年度の行は残る');
+      assert.deepStrictEqual(inputOf(e, c), [S]);
+      const r = g(e, S).find(x => x[0] === c);
+      assert.deepStrictEqual([r[2], r[3], r[4]], [to[c], 89 + Number(c), 12]);
+    });
+    assert.deepStrictEqual([master(e, '5')[7], master(e, '5')[2]], ['卒園', 'オリーブ']);
+  };
+  const e = classWorld();
+  const p = e.previewClassChange(req());
+  assert.deepStrictEqual(p.errors, []);
+  assert.deepStrictEqual(p.items.map(i => [i.child_id, i.fromSheet, i.toSheet, i.from, i.to, i.moves]).slice(0, 2),
+    [['1', from, S, 'ミモザ1', 'オリーブ1', true], ['2', from, S, 'ミモザ1', 'オリーブ2', true]]);
+  assert.strictEqual(p.needsRenameOk, true);
+  // 確認後に1人の組だけ変えた指定・シートの変更では、何も書かない
+  assert.throws(() => e.applyClassChange(p.fingerprint, req({ 2: { to: 'オリーブ1' } }), true), /何も書き込んでいません/);
+  assert.strictEqual(e.writes.length, 0);
+  // 途中で止めて（元の行を消すところ）再開しても、組は入れ替わらない
+  e.sheets[from].failDelete = true;
+  assert.throws(() => e.applyClassChange(p.fingerprint, req(), true), /途中で止まりました/);
+  e.sheets[from].failDelete = false;
+  const r = e.previewClassChange({ mode: 'resume' });
+  assert.deepStrictEqual([r.errors, r.items.map(i => i.to)], [[], ['オリーブ1', 'オリーブ2', 'オリーブ1', 'オリーブ2', '卒園']]);
+  assert.throws(() => e.applyClassChange(p.fingerprint, { mode: 'resume' }), /何も書き込んでいません/);
+  e.applyClassChange(r.fingerprint, { mode: 'resume' });
+  check(e);
+  const e2 = classWorld();
+  run(e2, req(), true);
+  check(e2);
+  // タブ名を先に変えた場合（園児がすでに移動先シートにいる）は、行を動かさずクラス名だけ分ける
+  const e3 = classWorld();
+  g(e3, S).push(...g(e3, from).splice(2));
+  assert(e3.previewClassChange(req()).items.every(i => !i.moves));
+  run(e3, req());
+  check(e3);
+
+  // 不整合・指定漏れ
+  const errs = over => classWorld().previewClassChange(req(over)).errors.join('\n');
+  assert.match(errs({ 1: { to: 'ベリー1' } }), /1 山田太郎: 移動先シート「入力_月次_オリーブ」とクラス「ベリー1」が合いません/);
+  assert.match(errs({ 1: { to: 'オリーブ１' } }), /入力シートを決められません/);
+  assert.match(errs({ 1: { to: '' } }), /クラス名が指定されていない園児が 1 名います: 1 山田太郎/);
+  assert.match(errs({ 1: { sheet: '', to: '' } }), /移動先が指定されていない園児が 1 名/);
+  assert.strictEqual(errs({ 1: { sheet: '変更しない', to: '' } }), '');
+  assert.throws(() => errs({ 1: { to: '卒園' } }), /移動先シートの欄/);
+}
+
 // ---- 指定漏れ・変更しない・不正なクラス名 ----
 {
   const e = world();

@@ -46,9 +46,18 @@
   .group { background: #fff; border: 1px solid #dfe6e1; border-radius: 6px; margin: 8px 12px; overflow: hidden; }
   .group .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; background: #e8f0ec; }
   .group .head b { min-width: 110px; }
+  .group .split { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px; }
+  .group .chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 10px 8px; }
+  .chip { font-size: 12px; padding: 3px 8px; border-radius: 12px; }
+  .chip.k1 { background: #e8f0ec; border-color: #2e7d52; }
+  .chip.k2 { background: #fdf1dc; border-color: #d9a441; }
+  .chip.k3 { background: #e3eefa; border-color: #378add; }
+  .chip.k4 { background: #f3e8f5; border-color: #9a62a8; }
+  .chip.own { background: #fff; border: 1px dashed #777; }
   .group .head .state { flex: 1; font-size: 12px; color: #555; }
   .group .head .state.bad { color: #b00020; }
   .empty { padding: 24px; text-align: center; color: #888; }
+  .names { line-height: 1.8; }
   .foot { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 12px; }
   .hidden { display: none !important; }
 </style>
@@ -62,13 +71,12 @@
     <button id="checkBtn" class="primary" disabled>確認する</button>
   </div>
   <div class="bar" id="midBar"><input id="q" type="search" placeholder="氏名・クラス・child_id で検索して、クリックで選ぶ"></div>
-  <div class="bar hidden" id="yearBar"><span>対象年度</span><select id="fy"></select></div>
+  <div class="bar hidden" id="yearBar"><span>対象年度</span><select id="fy"></select><span class="hint" id="totals"></span></div>
   <div id="msgs"></div>
 </div>
 <div id="main"><div class="empty">読み込み中…</div></div>
 <div class="foot" id="foot"></div>
 <datalist id="midClasses"></datalist>
-<datalist id="yearClasses"></datalist>
 
 <script>
   // サーバーから届くのは child_id / 氏名 / クラス / 生年月日 / 入力シート名 / 年度ごとのクラスだけ（token などは届かない）。
@@ -78,8 +86,9 @@
   let mode = 'mid';             // mid / year
   let step = 'loading';         // loading / form / confirm / busy / done
   let midTo = new Map();        // 年度途中: 選んだ園児の child_id → 移動先
-  let groupTo = new Map();      // 年度末: 元クラス → 一括の移動先
-  let ownTo = new Map();        // 年度末: 個別に変えた園児の child_id → 移動先
+  let plans = new Map();        // 年度末: 元クラス → { sheet, to, n }（移動先シート・全員同じときのクラス名・組数）
+  let kumi = new Map();         // 年度末: 組に分けるとき、child_id → 何組か（1〜n）
+  let own = new Map();          // 年度末: 個別に変えた園児の child_id → { sheet, to }
   let open = new Set();         // 年度末: 園児の一覧を開いている元クラス
   let preview = null;
   let request = null;
@@ -128,9 +137,7 @@
     return base !== cls && base !== '' && has(base) ? data.classSheets[base] : null;
   }
   function judge(to, sheet) {
-    if (!to) return { bad: true, text: '移動先が未指定です' };
-    if (mode === 'year' && to === data.graduateWord) return { text: '卒園にします' };
-    if (mode === 'year' && to === data.skipWord) return { text: '何も変更しません' };
+    if (!to) return { bad: true, text: 'クラス名が未指定です' };
     const s = sheetForClass(to);
     if (!s) return { bad: true, text: '入力シートを決められません（例: ポピー1）' };
     if (data.inputSheets.indexOf(s) === -1) return { bad: true, text: '「' + s + '」がありません' };
@@ -201,7 +208,57 @@
 
   // ---- 年度末 ----
   function doneClass(r) { return Number($('fy').value) === data.fyNow ? r.classNow : r.classNext; }
-  function destOf(r) { return ownTo.has(r.child_id) ? ownTo.get(r.child_id) : (groupTo.get(r.class) || ''); }
+  function isSheet(v) { return v !== '' && v !== data.graduateWord && v !== data.skipWord; }
+  function gradeOf(sheet) { return Object.keys(data.classSheets).find(k => data.classSheets[k] === sheet) || ''; }
+  /** クラス名の初期値: 学年名に、元クラスの組番号を付ける（ミモザ1 → オリーブ1） */
+  function defaultClass(sheet, from) { return isSheet(sheet) ? gradeOf(sheet) + (from.match(/[0-9]+$/) || [''])[0] : ''; }
+  function groupDest(r) {
+    const p = plans.get(r.class);
+    if (!p) return { sheet: '', to: '' };
+    if (!isSheet(p.sheet)) return { sheet: p.sheet, to: '' };
+    return { sheet: p.sheet, to: p.n > 1 ? gradeOf(p.sheet) + (kumi.get(r.child_id) || 1) : p.to };
+  }
+  function destOf(r) { return own.get(r.child_id) || groupDest(r); }
+  function setOwn(r, dest) {
+    const g = groupDest(r);
+    if (dest.sheet === g.sheet && dest.to === g.to) own.delete(r.child_id); else own.set(r.child_id, dest);
+  }
+  function judgeDest(d, sheet) {
+    if (!d.sheet) return { bad: true, text: '移動先シートが未指定です' };
+    if (d.sheet === data.graduateWord) return { text: '卒園にします' };
+    if (d.sheet === data.skipWord) return { text: '何も変更しません' };
+    const j = judge(d.to, sheet);
+    if (!j.bad && sheetForClass(d.to) !== d.sheet) return { bad: true, text: 'クラス名とシートが合いません' };
+    return j;
+  }
+  function sheetSelect(value, onChange) {
+    const s = el('select');
+    s.appendChild(option('', '移動先シートを選ぶ'));
+    [...new Set(Object.keys(data.classSheets).map(k => data.classSheets[k]))].forEach(name => {
+      const o = option(name, name + (data.inputSheets.indexOf(name) === -1 ? '（タブがありません）' : ''));
+      o.disabled = data.inputSheets.indexOf(name) === -1;
+      s.appendChild(o);
+    });
+    [data.graduateWord, data.skipWord].forEach(w => s.appendChild(option(w, w)));
+    s.value = value;
+    s.addEventListener('change', () => onChange(s.value));
+    return s;
+  }
+  /** 生年月日の順に 1組・2組・… と交互に割り当てる（人数の差は1名まで）。留年など、別のシートを個別に選んだ園児は数えない */
+  function autoSplit(rows, n, sheet) {
+    rows.filter(r => !own.has(r.child_id) || own.get(r.child_id).sheet === sheet).sort((a, b) => String(a.birthday).localeCompare(String(b.birthday)) || a.child_id.localeCompare(b.child_id, undefined, { numeric: true }))
+      .forEach((r, i) => { kumi.set(r.child_id, i % n + 1); own.delete(r.child_id); });
+  }
+  /** 進級後のクラス → 人数（来年度の所属が登録済みの園児も数える） */
+  function renderTotals() {
+    const count = new Map();
+    data.rows.forEach(r => {
+      const d = destOf(r), cls = doneClass(r) || (isSheet(d.sheet) ? d.to : d.sheet);
+      if (cls && cls !== data.skipWord) count.set(cls, (count.get(cls) || 0) + 1);
+    });
+    $('totals').textContent = count.size
+      ? '進級後の人数: ' + [...count.keys()].sort((a, b) => a.localeCompare(b, 'ja', { numeric: true })).map(c => c + ' ' + count.get(c) + '名').join('・') : '';
+  }
   function renderYear() {
     const main = $('main');
     main.textContent = '';
@@ -210,8 +267,8 @@
     guide.appendChild(el('h3', '進める順番'));
     const ol = el('ol');
     ['「各クラスに翌年度の列を追加」で ' + fy + '年度の列を足す',
-      '入力シートのタブ名を ' + fy + '年度のクラス名に変える（卒園するクラスのタブを先に別の名前にする）',
-      'この画面を開き直して進級する（シートが変わる園児の行だけが移ります）'].forEach(t => ol.appendChild(el('li', t)));
+      '入力シートのタブ名を ' + fy + '年度の学年名に変える（卒園する学年のタブを先に別の名前にする）',
+      'この画面を開き直し、元クラスごとに移動先シートを選んで、組を分ける（今いるシートと違う園児の行だけが移ります）'].forEach(t => ol.appendChild(el('li', t)));
     guide.appendChild(ol);
     main.appendChild(guide);
 
@@ -223,26 +280,31 @@
   }
   function groupCard(cls, rows) {
     const todo = rows.filter(r => !doneClass(r));
+    const plan = plans.get(cls) || { sheet: '', to: '', n: 1 };
+    plans.set(cls, plan);
     const g = el('div', null, 'group');
-    const head = el('div', null, 'head');
-    head.appendChild(el('b', (cls || '（クラス空欄）') + '　' + rows.length + '名'));
+    const head = el('div', null, 'head'), split = el('div'), body = el('div');
     const state = el('span', null, 'state');
-    const body = el('div');
     const update = () => {
-      const own = todo.filter(r => ownTo.has(r.child_id)).length;
-      const bad = todo.filter(r => judge(destOf(r), r.sheet).bad).length;
+      const bad = todo.filter(r => judgeDest(destOf(r), r.sheet).bad).length;
+      const mine = todo.filter(r => own.has(r.child_id)).length;
       const done = rows.length - todo.length;
       const parts = [];
       if (bad) parts.push('未指定・誤り ' + bad + '名');
-      if (own) parts.push('個別に変更 ' + own + '名');
+      if (mine) parts.push('個別に変更 ' + mine + '名');
       if (done) parts.push('所属が登録済み ' + done + '名');
       state.textContent = parts.join('・');
       state.classList.toggle('bad', bad > 0);
+      refresh();
     };
+    head.appendChild(el('b', (cls || '（クラス空欄）') + '　' + rows.length + '名'));
     if (todo.length) {
       head.appendChild(el('span', '→'));
-      const input = toInput(groupTo.get(cls) || '', 'yearClasses', 'クラス / 卒園', v => { groupTo.set(cls, v); drawBody(); update(); refresh(); });
-      head.appendChild(input);
+      head.appendChild(sheetSelect(plan.sheet, v => {
+        plan.sheet = v;
+        plan.to = defaultClass(v, cls);
+        drawSplit(); drawBody(); update();
+      }));
     }
     head.appendChild(state);
     const toggle = button(open.has(cls) ? '閉じる' : '園児ごとに見る', 'link', () => {
@@ -251,32 +313,81 @@
       drawBody();
     });
     head.appendChild(toggle);
+
+    // 組分け: 全員同じクラス名にするか、2〜4組に自動で分けて、名前のクリックで入れ替える
+    function drawSplit() {
+      split.textContent = '';
+      if (!todo.length || !isSheet(plan.sheet)) return;
+      const line = el('div', null, 'split');
+      line.appendChild(el('span', 'クラス名'));
+      const n = el('select');
+      [[1, '全員同じ'], [2, '2組に分ける'], [3, '3組に分ける'], [4, '4組に分ける']].forEach(([v, t]) => n.appendChild(option(String(v), t)));
+      n.value = String(plan.n);
+      n.addEventListener('change', () => { plan.n = Number(n.value); if (plan.n > 1) autoSplit(todo, plan.n, plan.sheet); drawSplit(); drawBody(); update(); });
+      line.appendChild(n);
+      split.appendChild(line);
+      if (plan.n === 1) {
+        line.appendChild(toInput(plan.to, 'midClasses', '例: オリーブ1', v => { plan.to = v; drawBody(); update(); }));
+        return;
+      }
+      const counts = [];
+      for (let k = 1; k <= plan.n; k++) {
+        const name = gradeOf(plan.sheet) + k;
+        counts.push(name + ' ' + todo.filter(r => destOf(r).to === name).length + '名');
+      }
+      line.appendChild(el('span', counts.join('・')));
+      line.appendChild(el('span', '生年月日順に自動で分けています。名前をクリックすると次の組に変わります', 'hint'));
+      const chips = el('div', null, 'chips');
+      todo.forEach(r => {
+        const d = destOf(r), mine = own.has(r.child_id);
+        chips.appendChild(button((r.name || r.child_id) + '：' + (isSheet(d.sheet) ? d.to || '未指定' : d.sheet || '未指定'), 'chip ' + (mine ? 'own' : 'k' + (kumi.get(r.child_id) || 1)), () => {
+          if (mine) own.delete(r.child_id);
+          else kumi.set(r.child_id, (kumi.get(r.child_id) || 1) % plan.n + 1);
+          drawSplit(); drawBody(); update();
+        }));
+      });
+      split.appendChild(chips);
+    }
     function drawBody() {
       body.textContent = '';
       if (!open.has(cls)) return;
-      const t = tableOf(['氏名', '生年月日', '今の入力シート', '移動先', '']);
+      const t = tableOf(['氏名', '生年月日', '今の入力シート', '移動先シート', 'クラス名', '']);
       rows.forEach(r => {
-        const tr = el('tr'), td = el('td'), hint = el('td');
-        [nameCell(r), el('td', r.birthday || '—'), el('td', r.sheet || '（行なし）'), td, hint].forEach(x => tr.appendChild(x));
+        const tr = el('tr'), sheetTd = el('td'), classTd = el('td'), hint = el('td');
+        [nameCell(r), el('td', r.birthday || '—'), el('td', r.sheet || '（行なし）'), sheetTd, classTd, hint].forEach(x => tr.appendChild(x));
         if (doneClass(r)) {
-          td.textContent = doneClass(r);
+          classTd.textContent = doneClass(r);
           hint.textContent = '所属が登録済みのため対象外'; hint.className = 'hint';
         } else {
-          const input = toInput(destOf(r), 'yearClasses', 'クラス / 卒園', v => {
-            if (v === (groupTo.get(cls) || '')) ownTo.delete(r.child_id); else ownTo.set(r.child_id, v);
-            paint(input, hint, judge(v, r.sheet)); update(); refresh();
-          });
-          td.appendChild(input);
-          paint(input, hint, judge(destOf(r), r.sheet));
+          const input = toInput('', 'midClasses', '例: オリーブ1', v => { setOwn(r, { sheet: destOf(r).sheet, to: v }); after(); });
+          const after = () => {
+            const d = destOf(r);
+            if (input.value.trim() !== d.to) input.value = d.to;
+            input.disabled = !isSheet(d.sheet);
+            paint(input, hint, judgeDest(d, r.sheet));
+            drawSplit(); update();
+          };
+          sheetTd.appendChild(sheetSelect(destOf(r).sheet, v => {
+            const g0 = groupDest(r);
+            setOwn(r, { sheet: v, to: v === g0.sheet ? g0.to : defaultClass(v, r.class) });
+            after();
+          }));
+          classTd.appendChild(input);
+          const d = destOf(r);
+          input.value = d.to;
+          input.disabled = !isSheet(d.sheet);
+          paint(input, hint, judgeDest(d, r.sheet));
         }
         t.appendChild(tr);
       });
       body.appendChild(t);
     }
+    g.appendChild(head);
+    g.appendChild(split);
+    g.appendChild(body);
+    drawSplit();
     drawBody();
     update();
-    g.appendChild(head);
-    g.appendChild(body);
     return g;
   }
 
@@ -297,7 +408,8 @@
     } else if (form) {
       // 指定漏れは確認画面でも一覧に出すので、ここでは止めない
       const todo = yearTodo();
-      const bad = todo.filter(r => judge(destOf(r), r.sheet).bad).length;
+      const bad = todo.filter(r => judgeDest(destOf(r), r.sheet).bad).length;
+      renderTotals();
       ready = todo.length > 0;
       text = '対象: ' + todo.length + '名' + (bad ? '（未指定・誤り ' + bad + '名）' : '');
     }
@@ -330,29 +442,46 @@
     }
     if (p.warnings.length) main.appendChild(box('注意', p.warnings, 'warnings'));
 
-    const stay = p.items.filter(i => !i.graduate), grads = p.items.filter(i => i.graduate), moves = p.items.filter(i => i.moves);
+    const stay = p.items.filter(i => !i.graduate), grads = p.items.filter(i => i.graduate);
+    const byName = (a, b) => a.localeCompare(b, 'ja', { numeric: true });
+    const tableBox = t => { const g = el('div', null, 'group'); g.appendChild(t); main.appendChild(g); };
     if (mode === 'year' && stay.length) {
-      const sum = new Map();
-      p.items.forEach(i => { const k = JSON.stringify([i.from, i.to]); sum.set(k, (sum.get(k) || 0) + 1); });
-      const g = el('div', null, 'group'), t = tableOf([p.fy + '年度への進級（元クラス）', '移動先', '人数']);
-      sum.forEach((n, k) => { const [from, to] = JSON.parse(k), tr = el('tr'); [from || '（クラス空欄）', to, n + '名'].forEach(v => tr.appendChild(el('td', v))); t.appendChild(tr); });
-      g.appendChild(t);
-      main.appendChild(g);
+      const sheets = new Map();
+      stay.forEach(i => {
+        const k = JSON.stringify([i.toSheet, i.fromSheet, i.moves]);
+        sheets.set(k, (sheets.get(k) || 0) + 1);
+      });
+      const t = tableOf(['今の入力シート', '移動先シート', '人数', '行の扱い']);
+      [...sheets.keys()].sort(byName).forEach(k => {
+        const [to, from, moves] = JSON.parse(k), tr = el('tr');
+        [from || '（行なし）', to, sheets.get(k) + '名', moves ? '記録ごと移します' : from ? 'そのまま' : '行を追加します'].forEach(v => tr.appendChild(el('td', v)));
+        t.appendChild(tr);
+      });
+      tableBox(t);
+
+      const classes = new Map();
+      stay.forEach(i => { const k = JSON.stringify([i.toSheet, i.to]); if (!classes.has(k)) classes.set(k, []); classes.get(k).push(i); });
+      const c = tableOf([p.fy + '年度のクラス', '人数', '園児（元のクラス）']);
+      [...classes.keys()].sort(byName).forEach(k => {
+        const list = classes.get(k), tr = el('tr');
+        tr.appendChild(el('td', list[0].to));
+        tr.appendChild(el('td', list.length + '名'));
+        tr.appendChild(el('td', list.map(i => i.name + '（' + (i.from || 'クラス空欄') + '）').join('、'), 'names'));
+        c.appendChild(tr);
+      });
+      tableBox(c);
     }
     if (mode === 'year' && grads.length) main.appendChild(box('卒園にする園児（' + grads.length + '名）。記録は消えません', grads.map(i => i.name + '（' + i.child_id + '・' + i.from + '）')));
-    const detail = mode === 'year' ? moves : p.items;
-    if (detail.length) {
-      if (mode === 'year') main.appendChild(el('div', '入力シートの行を移す園児（' + moves.length + '名）。全部の月の記録ごと移します', 'msg'));
-      const g = el('div', null, 'group'), t = tableOf(['氏名', 'クラス', '入力シート']);
-      detail.forEach(i => {
+    if (mode === 'mid' && p.items.length) {
+      const t = tableOf(['氏名', 'クラス', '入力シート']);
+      p.items.forEach(i => {
         const tr = el('tr');
         tr.appendChild(nameCell(i));
         tr.appendChild(el('td', (i.from || '—') + ' → ' + i.to));
         tr.appendChild(el('td', i.moves ? i.fromSheet + ' → ' + i.toSheet + '（記録ごと移します）' : !i.fromSheet && i.toSheet ? i.toSheet + '（行を追加します）' : i.toSheet ? i.toSheet + '（そのまま）' : '—'));
         t.appendChild(tr);
       });
-      g.appendChild(t);
-      main.appendChild(g);
+      tableBox(t);
     }
     if (p.already.length) main.appendChild(box('すでに ' + p.fy + '年度の所属がある園児（' + p.already.length + '名）。何もしません', p.already.map(i => i.name + '（' + i.child_id + '・' + (i.fyClass || 'クラス空欄') + '）')));
     if (p.skipped.length) main.appendChild(box('「' + data.skipWord + '」を選んだ園児（' + p.skipped.length + '名）', p.skipped.map(i => i.name + '（' + i.child_id + '・' + i.class + '）')));
@@ -395,7 +524,7 @@
     google.script.run
       .withSuccessHandler(res => {
         step = 'done';
-        midTo = new Map(); groupTo = new Map(); ownTo = new Map(); open = new Set();
+        midTo = new Map(); plans = new Map(); kumi = new Map(); own = new Map(); open = new Set();
         showMsg('');
         $('main').textContent = '';
         $('main').appendChild(el('div', res.message, 'okbox'));
@@ -415,13 +544,12 @@
         data = res;
         const fill = (id, list) => { $(id).textContent = ''; list.forEach(c => $(id).appendChild(option(c, c))); };
         fill('midClasses', res.classes);
-        fill('yearClasses', [res.graduateWord, res.skipWord].concat(res.classes));
         $('fy').textContent = '';
         $('fy').appendChild(option(String(res.fyNext), res.fyNext + '年度（来年度）'));
         $('fy').appendChild(option(String(res.fyNow), res.fyNow + '年度（今年度）'));
         $('fy').value = prevFy === String(res.fyNow) ? prevFy : String(res.fyNext);
         const ids = new Set(res.rows.map(r => r.child_id));
-        [midTo, ownTo].forEach(m => [...m.keys()].forEach(c => { if (!ids.has(c)) m.delete(c); }));
+        [midTo, own, kumi].forEach(m => [...m.keys()].forEach(c => { if (!ids.has(c)) m.delete(c); }));
         if (res.pendingCount) {
           step = 'busy';
           refresh();
@@ -449,7 +577,7 @@
   $('fy').addEventListener('change', () => renderForm());
   $('checkBtn').addEventListener('click', () => check(mode === 'mid'
     ? { mode: 'mid', items: [...midTo].map(([cid, to]) => ({ cid, to })) }
-    : { mode: 'year', fy: Number($('fy').value), items: yearTodo().map(r => ({ cid: r.child_id, to: destOf(r) })) }));
+    : { mode: 'year', fy: Number($('fy').value), items: yearTodo().map(r => Object.assign({ cid: r.child_id }, destOf(r))) }));
   load();
 </script>
 </body>
