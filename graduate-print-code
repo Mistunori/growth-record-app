@@ -1,24 +1,24 @@
 /**
  * graduate-print-code.gs
- * 卒園児向けの成長記録を A4縦・1人1ページで印刷する画面（モーダル graduate-print-dialog で選択 → 紙面の確認・編集 → 印刷）
+ * 卒園児向けの成長記録を A4縦・両面（1人＝表裏の2ページ）で印刷する画面（モーダル graduate-print-dialog で選択 → 紙面の確認・編集 → 印刷）
  *
  * - 読み取りだけ。シートにもスクリプトプロパティにも書き込まない。
  * - 公開関数（末尾 _ なし）はすべて冒頭で requireAdmin_() を通す。画面には token・parent_url・QRコードURL を送らない。
+ * - 表面は成長曲線、裏面は年度別の節目とメッセージ。年度のクラス名は「所属_年度」から読む。
  * - 数値は保護者画面と同じ「ログ_縦持ち」から読む。入力シートを直したあとは、先に「② 入力→縦持ちログ更新」が必要。
  * - 発育曲線は保護者画面と同じ GROWTH_REF・lookupPercentile_・calcMonthAge_（main-code）を使う。
  * - 卒園処理の前でも印刷できるよう、「卒園」だけでなく在園児も選べる。
  */
 
 /************ 設定（画面の初期値） ************/
-const GRAD_PRINT_TITLE = 'せいちょうのきろく';
+const GRAD_PRINT_TITLE = '成長の記録';
 const GRAD_PRINT_NURSERY = 'リトルガーデンしいのみ';
 const GRAD_PRINT_MESSAGE = [
-  'ごそつえん おめでとうございます',
+  'ご卒園おめでとうございます',
   'たくさんの経験と笑顔を重ねて、心も体もこんなに大きくたくましく育ちました。',
-  'これからの新しい毎日でも、自分らしくのびのびと大きくなっていくことを、職員一同こころより応援しています。',
+  'これからの新しい毎日でも、自分らしくのびのびと大きくなっていくことを、職員一同心より応援しています。',
 ].join('\n');
 const GRAD_PRINT_REF_MAX_AGE = 78;       // 発育曲線の基準データがある最後の月齢（6歳6か月）
-const GRAD_PRINT_MILESTONE_GAP = 3;      // 途中の節目は、最初・最後の記録からこの月数以上離れたものだけ出す
 
 /************ 画面 ************/
 function openGraduatePrintDialog() {
@@ -53,10 +53,11 @@ function getGraduatePrintPages(cids) {
   }))];
   const byCid = new Map(uniqueMasterRows_().map(r => [r.cid, r]));
   const log = readGradPrintLog_();
+  const classes = readGradPrintClasses_();
   const children = ids.map(cid => {
     const r = byCid.get(cid);
     if (!r) throw new Error(`園児マスターに child_id ${cid} がありません。画面を開き直してください。`);
-    return buildGradPrintChild_(r, log.get(cid) || []);
+    return buildGradPrintChild_(r, log.get(cid) || [], classes.get(cid) || new Map());
   });
   return { children, refs: { male: gradPrintRef_('male'), female: gradPrintRef_('female') } };
 }
@@ -93,8 +94,28 @@ function readGradPrintLog_() {
   return map;
 }
 
+/** 所属_年度を child_id → (年度 → クラス名) にする。同じ年度の行が2つあれば、保護者画面と同じく先の行を使う */
+function readGradPrintClasses_() {
+  const map = new Map();
+  const sh = getSS_().getSheetByName(SHEET_BELONGS);
+  if (!sh) return map;
+  const v = sh.getDataRange().getValues();
+  const head = v[0].map(x => String(x).trim());
+  const ci = head.indexOf('child_id'), fi = head.indexOf('fy'), ni = head.indexOf('class');
+  if (ci === -1 || fi === -1 || ni === -1) return map;
+  v.slice(1).forEach(r => {
+    const raw = String(r[ci] == null ? '' : r[ci]).trim();
+    const fy = Number(r[fi]);
+    if (!raw || !fy) return;
+    const cid = normalizeId_(raw);
+    if (!map.has(cid)) map.set(cid, new Map());
+    if (!map.get(cid).has(fy)) map.get(cid).set(fy, String(r[ni] == null ? '' : r[ni]).trim());
+  });
+  return map;
+}
+
 /************ 紙面の計算 ************/
-function buildGradPrintChild_(row, records) {
+function buildGradPrintChild_(row, records, classByFy) {
   const key = birthdaySortKey_(row.birthday); // yyyymmdd。空欄や読めない日付は null
   const pad = n => String(n).padStart(2, '0');
   const birthday = key ? `${Math.floor(key / 10000)}-${pad(Math.floor(key / 100) % 100)}-${pad(key % 100)}` : null;
@@ -115,17 +136,17 @@ function buildGradPrintChild_(row, records) {
     gender: row.gender,
     points,
     period: points.length ? { from: points[0].ym, to: points[points.length - 1].ym } : null,
-    milestones: gradPrintMilestones_(points),
+    milestones: gradPrintMilestones_(points, classByFy),
     growth: { h: gradPrintGrowth_(points, 'h'), w: gradPrintGrowth_(points, 'w') },
     notes,
   };
 }
 
 /**
- * 表に出す記録。最初の記録 → 途中の節目（各年度の最初の記録）→ 最後の記録。
- * 年度内では、身長と体重がそろった最初の月を優先する。最初・最後の記録に近すぎる月は出さない。
+ * 表に出す記録。最初の記録 → 各年度の最初の記録（クラス名つき） → 最後の記録。
+ * 年度内では、身長と体重がそろった最初の月を優先する。最初・最後の記録と同じ月になる年度の行は出さない。
  */
-function gradPrintMilestones_(points) {
+function gradPrintMilestones_(points, classByFy) {
   if (!points.length) return [];
   const first = points[0], last = points[points.length - 1];
   const out = [Object.assign({ kind: 'first' }, first)];
@@ -137,12 +158,10 @@ function gradPrintMilestones_(points) {
     if (!byFy.has(fy)) byFy.set(fy, []);
     byFy.get(fy).push(p);
   });
-  byFy.forEach(list => {
+  byFy.forEach((list, fy) => {
     if (list[0] === first) return;
     const p = list.find(x => x.h !== null && x.w !== null) || list[0];
-    if (calcMonthAge_(first.ym, p.ym) >= GRAD_PRINT_MILESTONE_GAP && calcMonthAge_(p.ym, last.ym) >= GRAD_PRINT_MILESTONE_GAP) {
-      out.push(Object.assign({ kind: 'middle' }, p));
-    }
+    if (p !== last) out.push(Object.assign({ kind: 'fy', fy, fyClass: classByFy.get(fy) || '' }, p));
   });
   out.push(Object.assign({ kind: 'last' }, last));
   return out;

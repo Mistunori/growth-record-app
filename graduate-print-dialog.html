@@ -38,39 +38,42 @@
   .foot { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 12px; }
   .hidden { display: none !important; }
 
-  /* ---- 紙面。画面でも紙と同じ寸法（mm）で組むので、見えているとおりに印刷される ---- */
+  /* ---- 紙面。1人＝表面と裏面の2ページ。画面でも紙と同じ寸法（mm）で組むので、見えているとおりに印刷される ---- */
   @page { size: A4 portrait; margin: 12mm; }
-  .sheet { width: 210mm; height: 297mm; padding: 12mm; margin: 12px auto; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.2); color: #222; }
+  .sheet { width: 210mm; height: 297mm; padding: 12mm; margin: 12px auto; position: relative; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.2); color: #222; }
   /* 用紙の中身は 186×273mm。端数で次のページへあふれないよう 1mm 控える */
   .inner { width: 186mm; height: 272mm; overflow: hidden; display: flex; flex-direction: column; }
   .inner > * { flex: none; }
   .head { text-align: center; border-bottom: .6mm solid #2e7d52; padding-bottom: 3mm; }
-  .head h1 { font-family: "Hiragino Maru Gothic ProN", "HG丸ｺﾞｼｯｸM-PRO", "HGMaruGothicMPRO", "Hiragino Sans", "Noto Sans JP", "Yu Gothic", Meiryo, sans-serif; font-size: 8mm; line-height: 1.2; font-weight: bold; color: #2e7d52; letter-spacing: .12em; margin: 0 0 2.5mm; overflow-wrap: anywhere; }
+  .head h1 { font-size: 8.4mm; line-height: 1.2; font-weight: bold; color: #2e7d52; letter-spacing: .14em; margin: 0 0 3mm; overflow-wrap: anywhere; }
   .head .name { font-size: 6.4mm; font-weight: bold; line-height: 1.25; margin-bottom: 2mm; overflow-wrap: anywhere; }
   .meta { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 7mm; font-size: 3.5mm; line-height: 1.5; }
   .meta b { font-weight: normal; color: #5a7a6a; margin-right: 1.5mm; }
-  .chart { margin-top: 2.5mm; }
+  .chart { margin-top: 4mm; }
   .chart svg { display: block; width: 186mm; }
   .source { font-size: 2.5mm; line-height: 1.4; color: #666; margin-top: .5mm; }
-  .ms { border-collapse: collapse; width: 100%; margin-top: 3mm; font-size: 3.6mm; line-height: 1.3; }
-  .ms th, .ms td { padding: 1.05mm 2mm; text-align: center; border-bottom: .2mm solid #d5ded8; }
-  .ms th { background: #e8f0ec; color: #444; font-weight: normal; }
+  .backhead { display: flex; justify-content: flex-end; gap: 5mm; font-size: 3.6mm; line-height: 1.5; color: #444; border-bottom: .3mm solid #2e7d52; padding-bottom: 1.5mm; }
+  .ms { border-collapse: collapse; width: 100%; margin-top: 7mm; font-size: 4.3mm; line-height: 1.35; }
+  .ms th, .ms td { padding: 2.3mm 2mm; text-align: center; border-bottom: .2mm solid #d5ded8; }
+  .ms th { background: #e8f0ec; color: #444; font-weight: normal; font-size: 3.8mm; padding: 1.6mm 2mm; }
   .ms td:first-child, .ms th:first-child { text-align: left; }
   .ms tr.key td { font-weight: bold; }
-  .ms tr.grow td { background: #e8f0ec; font-weight: bold; font-size: 4.2mm; color: #1e6040; border-bottom: none; }
-  .ms small { display: block; font-size: 2.6mm; font-weight: normal; color: #555; }
-  .message { margin-top: auto; padding: 3mm 5mm 0; text-align: center; font-size: 3.7mm; line-height: 1.75; }
-  .message div { min-height: 1.75em; text-wrap: balance; overflow-wrap: anywhere; }
-  .message div:first-child { font-size: 4.6mm; font-weight: bold; color: #2e7d52; }
-  .sign { text-align: right; margin-top: 2.5mm; font-size: 3.7mm; line-height: 1.5; }
-  .sign .nursery { font-size: 4.6mm; font-weight: bold; }
+  .ms tr.grow td { background: #e8f0ec; font-weight: bold; font-size: 5.4mm; color: #1e6040; border-bottom: none; padding: 3mm 2mm; }
+  .ms small { display: block; font-size: 2.8mm; font-weight: normal; color: #555; }
+  .inner > .message { flex: 1 0 auto; display: flex; flex-direction: column; justify-content: center; padding: 5mm 4mm; text-align: center; font-size: 4.3mm; line-height: 2; }
+  .message div { min-height: 2em; overflow-wrap: anywhere; }
+  .message span { display: inline-block; }
+  .message div:first-child { font-size: 6mm; font-weight: bold; color: #2e7d52; margin-bottom: 2mm; }
+  .sign { text-align: right; font-size: 4.2mm; line-height: 1.6; }
+  .sign .nursery { font-size: 5.2mm; font-weight: bold; }
+  .face { position: absolute; top: 3mm; left: 4mm; font-size: 11px; color: #777; }
   .sheet, .sheet * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 
   @media print {
     html, body { background: #fff; }
     .noprint { display: none !important; }
     .sheet { width: 186mm; height: 272mm; padding: 0; margin: 0; box-shadow: none; break-inside: avoid; break-after: page; }
-    .sheet:last-child { break-after: auto; }
+    .sheet:last-child { break-after: auto; } /* 全員の最後のページだけ。余分な白紙を出さない */
   }
 </style>
 </head>
@@ -115,8 +118,8 @@
     h: { label: '身長', unit: 'cm', color: '#2e7d52' },
     w: { label: '体重', unit: 'kg', color: '#b3621b' },
   };
-  const KIND = { first: 'さいしょの記録', middle: '途中の節目', last: 'さいごの記録' };
-  const CHART_MIN = 44, CHART_MAX = 80; // グラフ1つの高さ（mm）。余白に合わせてこの間で決める
+  const KIND = { first: '最初の記録', last: '最後の記録' };
+  const CHART_MIN = 60, CHART_MAX = 114; // グラフ1つの高さ（mm）。表面の余白に合わせてこの間で決める
   let data = null;             // { defaults, logUpdatedAt, rows }
   let selected = new Set();
   let step = 'list';           // list / busy / pages
@@ -174,7 +177,7 @@
     const list = step === 'list', paper = step === 'pages';
     ['allBtn', 'clearBtn', 'nextBtn', 'filters', 'main'].forEach(id => $(id).classList.toggle('hidden', paper));
     ['backBtn', 'printBtn', 'edit', 'pages'].forEach(id => $(id).classList.toggle('hidden', !paper));
-    $('count').textContent = paper ? 'A4縦 ' + pages.children.length + '枚' : '選択中: ' + selected.size + '名';
+    $('count').textContent = paper ? pages.children.length + '名（A4両面 ' + pages.children.length + '枚・' + pages.children.length * 2 + 'ページ）' : '選択中: ' + selected.size + '名';
     $('nextBtn').textContent = '紙面を確認（' + selected.size + '名）';
     $('nextBtn').disabled = !list || !selected.size;
     $('allBtn').disabled = !list || !(rows && rows.length);
@@ -207,20 +210,21 @@
     const byAge = points.every(p => p.age !== null);
     const x = p => { if (byAge) return p.age; const s = p.ym.split('-').map(Number); return s[0] * 12 + s[1] - 1; };
     const all = points.map(x);
+    // 記録がある期間に、前後の余白を少しだけ足す
+    let lo = Math.min(...all), hi = Math.max(...all);
+    const pad = hi === lo ? 3 : Math.max(1, Math.round((hi - lo) * .04));
+    lo = byAge ? Math.max(0, lo - pad) : lo - pad;
+    hi += pad;
     // 目盛りの起点: 月齢なら誕生日、年月なら4月
     const base = byAge ? 0 : 3;
-    let lo = Math.min(...all), hi = Math.max(...all);
-    lo = Math.floor((lo - base) / 12) * 12 + base;
-    hi = Math.ceil((hi - base) / 12) * 12 + base;
-    if (hi === lo) hi += 12;
-    const every = hi - lo <= 12 ? 3 : hi - lo <= 24 ? 6 : 12;
+    const every = [1, 2, 3, 6].find(s => (hi - lo) / s <= 7) || 12;
     const ticks = [];
-    for (let v = lo; v <= hi; v += every) ticks.push({ v, text: byAge ? ageText(v) : ymText(Math.floor(v / 12) + '-' + (v % 12 + 1)) });
+    for (let v = Math.ceil((lo - base) / every) * every + base; v <= hi; v += every) ticks.push({ v, text: byAge ? ageText(v) : ymText(Math.floor(v / 12) + '-' + (v % 12 + 1)) });
     return { byAge, x, lo, hi, ticks };
   }
   function drawChart(child, key, H) {
     const M = METRICS[key], W = 186;
-    const L = 12, R = W - 11, T = 8, B = H - 6;
+    const L = 12, R = W - 5, T = 9, B = H - 6;
     const root = svg('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': M.label + 'のグラフ' });
     root.style.height = H + 'mm';
     root.style.fontFamily = 'inherit';
@@ -257,7 +261,8 @@
     }
     ax.ticks.forEach(t => {
       root.appendChild(svg('line', { x1: X(t.v), x2: X(t.v), y1: T, y2: B, stroke: '#cfd6d1', 'stroke-width': .15 }));
-      text(X(t.v), B + 4.2, t.text, { 'text-anchor': 'middle' });
+      const over = X(t.v) + t.text.length * 1.45 > W; // 右端の目盛りの文字が紙面の外へ切れないようにする
+      text(over ? W : X(t.v), B + 4.2, t.text, { 'text-anchor': over ? 'end' : 'middle' });
     });
     if (band.length > 1) {
       root.appendChild(svg('path', { d: path(band.map(b => [X(b.a), Y(b.r.p50)])), fill: 'none', stroke: '#8a8a86', 'stroke-width': .3, 'stroke-dasharray': '1.4 1' }));
@@ -279,7 +284,7 @@
 
     // 凡例
     const legend = band.length > 1;
-    let lx = legend ? 75 : R - 19;
+    let lx = legend ? 81 : R - 19;
     root.appendChild(svg('line', { x1: lx, x2: lx + 7, y1: 3.6, y2: 3.6, stroke: M.color, 'stroke-width': .7 }));
     root.appendChild(svg('circle', { cx: lx + 3.5, cy: 3.6, r: .9, fill: M.color }));
     text(lx + 8.5, 4.6, 'お子さま');
@@ -287,7 +292,7 @@
       root.appendChild(svg('rect', { x: lx + 24, y: 2, width: 7, height: 3.2, fill: '#e6e6e3' }));
       text(lx + 32.5, 4.6, '標準の範囲（3〜97%）');
       root.appendChild(svg('line', { x1: lx + 67, x2: lx + 74, y1: 3.6, y2: 3.6, stroke: '#8a8a86', 'stroke-width': .3, 'stroke-dasharray': '1.4 1' }));
-      text(lx + 75.5, 4.6, 'まんなか（50%）');
+      text(lx + 75.5, 4.6, '中央値（50%）');
     }
     return root;
   }
@@ -304,8 +309,8 @@
       return t;
     }
     const only = child.milestones.length === 1;
-    child.milestones.forEach(m => row([only ? '記録' : KIND[m.kind], ymText(m.ym)].concat(hasAge ? [m.age === null ? '—' : ageText(m.age)] : [],
-      m.h === null ? '記録なし' : m.h.toFixed(1) + 'cm', m.w === null ? '記録なし' : m.w.toFixed(1) + 'kg'), m.kind === 'middle' ? '' : 'key'));
+    child.milestones.forEach(m => row([only ? '記録' : KIND[m.kind] || m.fy + '年度' + (m.fyClass ? '（' + m.fyClass + '）' : ''), ymText(m.ym)].concat(hasAge ? [m.age === null ? '—' : ageText(m.age)] : [],
+      m.h === null ? '記録なし' : m.h.toFixed(1) + 'cm', m.w === null ? '記録なし' : m.w.toFixed(1) + 'kg'), m.kind === 'fy' ? '' : 'key'));
     const head = el('td', 'この間の伸び'); head.colSpan = hasAge ? 3 : 2;
     row([head].concat(['h', 'w'].map(k => {
       const g = child.growth[k];
@@ -318,16 +323,22 @@
   }
 
   // ---- 紙面 ----
-  function buildSheet(child, f) {
+  function newSheet(face) {
     const sheet = el('section', null, 'sheet'), inner = el('div', null, 'inner');
+    sheet.appendChild(el('div', face, 'face noprint'));
     sheet.appendChild(inner);
+    return { sheet, inner };
+  }
+  /** 表面: 見出しと成長曲線 */
+  function buildFront(child, f) {
+    const s = newSheet('表面'), inner = s.inner;
     const head = el('div', null, 'head');
     head.appendChild(el('h1', f.title));
     head.appendChild(el('div', child.name || '（氏名なし）', 'name'));
     const meta = el('div', null, 'meta');
     [['生年月日', child.birthday ? dateText(child.birthday) : '—'], ['クラス', child.class || '—'],
       ['記録期間', child.period ? ymText(child.period.from) + (child.period.from === child.period.to ? '' : '〜' + ymText(child.period.to)) : '記録なし']]
-      .forEach(p => { const s = el('span'); s.appendChild(el('b', p[0])); s.appendChild(document.createTextNode(p[1])); meta.appendChild(s); });
+      .forEach(p => { const m = el('span'); m.appendChild(el('b', p[0])); m.appendChild(document.createTextNode(p[1])); meta.appendChild(m); });
     head.appendChild(meta);
     inner.appendChild(head);
     const boxes = ['h', 'w'].map(k => {
@@ -337,32 +348,44 @@
       inner.appendChild(c);
       return c;
     });
-    if (child.gender && child.points.some(p => p.age !== null && p.age <= 78)) {
-      inner.appendChild(el('div', '灰色の帯は、こども家庭庁「令和5年度 乳幼児身体発育調査」にもとづく標準的な範囲（3〜97パーセンタイル）です。データのある6歳6か月まで表示しています。', 'source'));
+    const ax = child.points.length ? xAxis(child.points) : null;
+    if (child.gender && ax && ax.byAge && ax.lo < 78) {
+      inner.appendChild(el('div', '灰色の帯は、こども家庭庁「令和5年度 乳幼児身体発育調査」にもとづく標準的な範囲（3〜97パーセンタイル）です。'
+        + (ax.hi > 78 ? 'データのある6歳6か月まで表示しています。' : ''), 'source'));
     }
+    return Object.assign(s, { child, boxes });
+  }
+  /** 裏面: 年度別の節目、伸び、メッセージ */
+  function buildBack(child, f) {
+    const s = newSheet('裏面'), inner = s.inner;
+    const head = el('div', null, 'backhead');
+    head.appendChild(el('span', child.name || '（氏名なし）'));
+    head.appendChild(el('span', child.class || '—'));
+    inner.appendChild(head);
     inner.appendChild(milestoneTable(child));
     const msg = el('div', null, 'message');
-    if (f.message) f.message.split('\n').forEach(line => msg.appendChild(el('div', line)));
+    // 長い行は、言葉の途中ではなく「、」「。」のあとで折り返す
+    if (f.message) f.message.split('\n').forEach(line => {
+      const d = el('div');
+      (line.match(/[^、。]*[、。]+|[^、。]+$/g) || []).forEach(t => d.appendChild(el('span', t)));
+      msg.appendChild(d);
+    });
     inner.appendChild(msg);
     const sign = el('div', null, 'sign');
     sign.appendChild(el('div', f.issued));
     sign.appendChild(el('div', f.nursery, 'nursery'));
     inner.appendChild(sign);
-    return { child, sheet, inner, sign, boxes };
+    return Object.assign(s, { child });
   }
   /** 余っている高さをグラフに配る。最小のグラフでも入りきらなければ false */
-  function fitSheet(s) {
+  function fitFront(s) {
     const box = s.inner.getBoundingClientRect();
-    const mm = box.height / 272;
-    // 表の下から紙面の下端までのうち、メッセージと署名が使わない高さが「空き」
-    const table = s.inner.querySelector('.ms').getBoundingClientRect().bottom;
-    const msg = s.inner.querySelector('.message').getBoundingClientRect();
-    const below = s.sign.getBoundingClientRect().bottom - msg.top; // メッセージと署名に必要な高さ
-    const free = (box.bottom - table - below) / mm;
-    const H = Math.max(CHART_MIN, Math.min(CHART_MAX, CHART_MIN + (free - 4) / 2));
+    const free = (box.bottom - s.inner.lastElementChild.getBoundingClientRect().bottom) / (box.height / 272);
+    const H = Math.max(CHART_MIN, Math.min(CHART_MAX, CHART_MIN + (free - 2) / 2));
     s.boxes.forEach(c => { c.style.height = H + 'mm'; c.appendChild(drawChart(s.child, c.dataset.key, +H.toFixed(1))); });
     return free >= 1;
   }
+  function fitBack(s) { return s.inner.scrollHeight <= s.inner.clientHeight; }
   function renderPages() {
     clearTimeout(timer);
     timer = null;
@@ -370,15 +393,16 @@
     Object.keys(FIELDS).forEach(k => { f[k] = $(FIELDS[k]).value.trim(); });
     const wrap = $('pages');
     wrap.textContent = '';
-    const sheets = pages.children.map(c => buildSheet(c, f));
-    sheets.forEach(s => wrap.appendChild(s.sheet));
-    const over = sheets.filter(s => !fitSheet(s));
+    // 必ず 表面 → 裏面 の順で1人2ページ。人数が増えても、両面印刷の表裏がずれない
+    const sheets = pages.children.map(c => ({ child: c, front: buildFront(c, f), back: buildBack(c, f) }));
+    sheets.forEach(s => { wrap.appendChild(s.front.sheet); wrap.appendChild(s.back.sheet); });
+    const over = sheets.filter(s => { const a = fitFront(s.front), b = fitBack(s.back); return !(a && b); });
     const label = c => (c.name || '氏名なし') + '（' + c.child_id + '）';
     const notes = pages.children.filter(c => c.notes.length).map(c => label(c) + ': ' + c.notes.join('、'));
     showMsgs([
-      over.length ? ['1ページに入りきらない園児がいます。メッセージを短くしてください: ' + over.slice(0, 5).map(s => label(s.child)).join('、') + (over.length > 5 ? ' ほか' : ''), 'errors'] : null,
+      over.length ? ['紙面に入りきらない園児がいます。メッセージやタイトルを短くしてください: ' + over.slice(0, 5).map(s => label(s.child)).join('、') + (over.length > 5 ? ' ほか' : ''), 'errors'] : null,
       notes.length ? ['確認してください（このまま印刷もできます）\n' + notes.slice(0, 5).join('\n') + (notes.length > 5 ? '\nほか ' + (notes.length - 5) + '名' : ''), 'warnings'] : null,
-      ['印刷画面では、用紙サイズ「A4」、倍率「100%」（既定）のまま印刷してください。送信先を「PDF に保存」にすると PDF にもできます。', ''],
+      ['1人につき表面・裏面の2ページです。印刷画面で「両面印刷」を選び、「長辺を綴じる」にしてください（用紙は A4、倍率は既定のまま）。', ''],
     ]);
     $('printBtn').disabled = over.length > 0;
   }

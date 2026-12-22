@@ -13,7 +13,7 @@ const months = (from, n, f) => Array.from({ length: n }, (_, i) => {
   return [`${Math.floor(t / 12)}-${String(t % 12 + 1).padStart(2, '0')}`, ...f(i)];
 });
 
-function world({ email, log = {}, omitLog, master } = {}) {
+function world({ email, log = {}, omitLog, master, belongs } = {}) {
   const sheets = {
     '園児マスター': [H, ...(master || [
       row('1', '山田　太郎\u200E', 'オリーブ1', '2020-05-10', '男', '卒園'),
@@ -22,6 +22,7 @@ function world({ email, log = {}, omitLog, master } = {}) {
     ])],
     'ログ_縦持ち': [['child_id', 'ym', 'height', 'weight'], ...Object.keys(log).flatMap(c => log[c].map(r => [c, ...r]))],
   };
+  if (belongs) sheets['所属_年度'] = [['child_id', 'fy', 'class'], ...belongs];
   if (omitLog) delete sheets['ログ_縦持ち'];
   return makeEnv({ email: email === undefined ? 'owner@example.com' : email, sheets });
 }
@@ -44,11 +45,14 @@ for (const email of ['', 'staff@example.com']) {
   const d = e.getGraduatePrintData();
   assert.deepStrictEqual(d.rows.map(r => [r.child_id, r.class, r.graduated, r.months]),
     [['1', 'オリーブ1', true, 12], ['2', 'オリーブ2', false, 0], ['3', 'ベリー', false, 0]]);
-  assert.strictEqual(d.defaults.title, 'せいちょうのきろく');
+  assert.strictEqual(d.defaults.title, '成長の記録');
   assert.strictEqual(d.defaults.nursery, 'リトルガーデンしいのみ');
   assert.match(d.defaults.issued, /^\d{4}年\d{1,2}月$/);
-  assert.deepStrictEqual(d.defaults.message.split('\n').length, 3);
-  assert.match(d.defaults.message, /^ごそつえん おめでとうございます\n/);
+  assert.deepStrictEqual(d.defaults.message.split('\n'), [
+    'ご卒園おめでとうございます',
+    'たくさんの経験と笑顔を重ねて、心も体もこんなに大きくたくましく育ちました。',
+    'これからの新しい毎日でも、自分らしくのびのびと大きくなっていくことを、職員一同心より応援しています。',
+  ]);
 }
 
 // ---- token・parent_url・QRコードURL を送らない。何も書き込まない ----
@@ -63,25 +67,44 @@ for (const email of ['', 'staff@example.com']) {
 
 // ---- 1年分だけ（2026-01〜2026-12） ----
 {
-  const e = world({ log: { 1: months('2026-01', 12, i => [105.2 + i * 0.5, 16.1 + i * 0.2]) } });
+  const e = world({ log: { 1: months('2026-01', 12, i => [105.2 + i * 0.5, 16.1 + i * 0.2]) }, belongs: [['1', 2025, 'ミモザ1'], ['1', 2026, 'オリーブ1']] });
   const c = child(e, '1');
   assert.strictEqual(c.name, '山田 太郎');
   assert.deepStrictEqual(c.period, { from: '2026-01', to: '2026-12' });
   assert.deepStrictEqual(c.milestones, [
     { kind: 'first', ym: '2026-01', age: 68, h: 105.2, w: 16.1 },
-    { kind: 'middle', ym: '2026-04', age: 71, h: 106.7, w: 16.7 },
+    { kind: 'fy', fy: 2026, fyClass: 'オリーブ1', ym: '2026-04', age: 71, h: 106.7, w: 16.7 },
     { kind: 'last', ym: '2026-12', age: 79, h: 110.7, w: 18.3 },
   ]);
   assert.deepStrictEqual(c.growth, { h: { diff: 5.5, from: '2026-01', to: '2026-12' }, w: { diff: 2.2, from: '2026-01', to: '2026-12' } });
   assert.deepStrictEqual(c.notes, []);
 }
 
-// ---- 複数年: 途中の節目は各年度の最初の記録（両方そろった月を優先）。最初・最後に近い月は出さない ----
+// ---- 複数年: 年度ごとの最初の記録（両方そろった月を優先）に、所属_年度のクラス名を付ける ----
 {
   const log = months('2022-02', 62, i => [80 + i * 0.6, 11 + i * 0.15]); // 〜2027-03
   log.find(r => r[0] === '2024-04')[2] = '';
-  const c = child(world({ log: { 1: log } }), '1');
-  assert.deepStrictEqual(c.milestones.map(m => m.ym), ['2022-02', '2023-04', '2024-05', '2025-04', '2026-04', '2027-03']);
+  const belongs = [['001', '2022', 'ひよこ'], ['1', 2023, 'ミモザ1'], ['1', 2023, '重複'], ['2', 2024, '別の園児'], ['1', 2025, ''], ['1', 2026, 'オリーブ1'], ['', '', '']];
+  const c = child(world({ log: { 1: log }, belongs }), '1');
+  assert.deepStrictEqual(c.milestones.map(m => [m.kind, m.ym, m.fy, m.fyClass]), [
+    ['first', '2022-02', undefined, undefined],
+    ['fy', '2022-04', 2022, 'ひよこ'],
+    ['fy', '2023-04', 2023, 'ミモザ1'],
+    ['fy', '2024-05', 2024, ''],
+    ['fy', '2025-04', 2025, ''],
+    ['fy', '2026-04', 2026, 'オリーブ1'],
+    ['last', '2027-03', undefined, undefined],
+  ]);
+  // 所属_年度のシートや列が無くても止まらない
+  assert.strictEqual(child(world({ log: { 1: log } }), '1').milestones[1].fyClass, '');
+  assert.strictEqual(child(world({ log: { 1: log }, belongs: [] }), '1').milestones.length, 7);
+}
+
+// ---- 年度の行が最初・最後の記録と同じ月なら、重ねて出さない ----
+{
+  const yms = log => child(world({ log: { 1: log } }), '1').milestones.map(m => m.kind + m.ym);
+  assert.deepStrictEqual(yms(months('2026-04', 12, () => [100, 15])), ['first2026-04', 'last2027-03']);
+  assert.deepStrictEqual(yms(months('2026-01', 4, () => [100, 15])), ['first2026-01', 'last2026-04']);
 }
 
 // ---- 表に出る値どうしの差と、伸びが一致する（小数第1位にそろえてから引く） ----
@@ -160,7 +183,12 @@ for (const e of [world(), world({ omitLog: true })]) {
   assert(!/token|parent_url|QRコード/.test(html));
   assert.match(html, /@page \{ size: A4 portrait; margin: 12mm; \}/);
   assert.match(html, /@media print/);
-  assert.match(html, /break-after: page/);
+  assert.match(html, /\.sheet \{[^}]*break-after: page; \}/);
+  assert.match(html, /\.sheet:last-child \{ break-after: auto; \}/);
+  // 1人につき、表面 → 裏面 の順で2ページ
+  assert.match(html, /wrap\.appendChild\(s\.front\.sheet\); wrap\.appendChild\(s\.back\.sheet\);/);
+  ['最初の記録', '最後の記録', '中央値（50%）', '年度'].forEach(t => assert(html.includes(t), t));
+  assert(!/さいしょ|さいご|まんなか|途中の節目/.test(html));
 }
 
 console.log('graduate-print: all tests passed');
