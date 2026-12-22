@@ -14,9 +14,9 @@ const row = (cid, name, cls, bd, tok, fid = '', sibs = []) => {
   return r;
 };
 const inputHeader = ['child_id', 'name', 'class', '2026-04_h', '2026-04_w'];
-const ENROLL_H = ['child_id', '氏名', '生年月日', '性別', 'クラス', '入園年度', '入力シート', '兄弟の child_id', 'family_id', '結果', '登録した child_id', '登録日時'];
-const er = (name, bd, cls, fy, sheet = '', sib = '', fid = '', cid = '') => [cid, name, bd, '女', cls, String(fy), sheet, sib, fid, '', '', ''];
-const RES = 9, REC = 10;
+const ENROLL_H = ['child_id', '氏名', '生年月日', '性別', 'クラス', '入園年度', '入力シート', '結果', '登録した child_id', '登録日時'];
+const er = (name, bd, cls, fy, sheet = '', cid = '') => [cid, name, bd, '女', cls, String(fy), sheet, '', '', ''];
+const RES = 7, REC = 8;
 
 function makeWorld(enrollRows, opts = {}) {
   const master = [H,
@@ -26,7 +26,7 @@ function makeWorld(enrollRows, opts = {}) {
     row('4', '佐藤 二', 'もも', '2021-04-10', 't4', 'F0002', [['一', 't3'], ['三', 't5']]),
     row('5', '佐藤 三', 'ベリー', '2024-04-10', 't5', 'F0002', [['一', 't3'], ['二', 't4']]),
     row('6', '鈴木 六', 'もも', '2022-01-01', 't6'),
-    row('7', '高橋 七', 'ばら', '2020-02-02', 't7', 'F0003'),   // F0003 は sibling 列が未反映（触れないこと）
+    row('7', '高橋 七', 'ばら', '2020-02-02', 't7', 'F0003'),
     row('8', '高橋 八', 'もも', '2021-03-03', 't8', 'F0003'),
   ];
   return makeEnv({
@@ -39,8 +39,9 @@ function makeWorld(enrollRows, opts = {}) {
       '入力_月次_ラベンダー': [['ラベンダー'], inputHeader],
       '入力_月次_ラズベリー': [['ラズベリー'], inputHeader, ['9', 'x', 'ラズベリー', '', '']],
       ...(opts.allClassSheets ? Object.fromEntries(['ポピー', 'ミント', 'ミモザ', 'オリーブ'].map(c => ['入力_月次_' + c, [[c], inputHeader]])) : {}),
+      ...(opts.extraSheets || {}),
       '入力_月次_ばら': opts.baraBroken ? [['ばら'], ['id', 'name']] : [['ばら'], inputHeader, ['1', '山田 太郎', 'ばら', '', '']],
-      '新入園_登録': [ENROLL_H, ...enrollRows],
+      '新入園_登録': [opts.enrollHeader || ENROLL_H, ...enrollRows],
     },
   });
 }
@@ -49,22 +50,23 @@ const grid = (e, n) => e.sheets[n].grid;
 // ---- 正常系 ----
 {
   const e = makeWorld([
-    er('山田 三子', '2024-06-01', 'ベリー', FY, '', '1'),          // クラス ベリー → 入力_月次_ベリー、F0001 に入る（3人）
-    er('鈴木 七海', '2025-05-05', 'ラベンダー', FY + 1, '', '6'),   // クラス ラベンダー → 入力_月次_ラベンダー、6 と新しい組
+    er('山田 三子', '2024-06-01', 'ベリー', FY),                    // クラス ベリー → 入力_月次_ベリー
+    er('鈴木 七海', '2025-05-05', 'ラベンダー', FY + 1),            // クラス ラベンダー → 入力_月次_ラベンダー
     er('伊藤 四郎', '2023-01-01', 'ばら', FY, '入力_月次_ばら'),     // 対応表に無いクラス → 手動指定
   ]);
   const p = e.previewEnrollment();
   assert.deepStrictEqual(p.errors, []);
   assert.strictEqual(p.canApply, true);
-  assert.deepStrictEqual(p.items.map(i => [i.child_id, i.idSource, i.sheet, i.family_id]),
-    [['21', '自動採番予定', '入力_月次_ベリー', 'F0001'], ['22', '自動採番予定', '入力_月次_ラベンダー', '（新規1）'], ['23', '自動採番予定', '入力_月次_ばら', '']]);
-  assert.match(p.newPairs[0][1].child_id, /21（自動採番予定）/);
-  assert.strictEqual(p.newPairs.length, 3, '1・2 と新入園児、6 と新入園児');
+  assert.deepStrictEqual(p.items.map(i => [i.child_id, i.idSource, i.sheet]),
+    [['21', '自動採番予定', '入力_月次_ベリー'], ['22', '自動採番予定', '入力_月次_ラベンダー'], ['23', '自動採番予定', '入力_月次_ばら']]);
+  assert(!('family_id' in p.items[0]) && !('newPairs' in p), '兄弟の情報は扱わない');
+  assert.deepStrictEqual(p.warnings.filter(w => /クラス/.test(w)).map(w => w.replace(/^.*（(.*)）: .*$/, '$1')), ['鈴木 七海'], 'マスターに無いクラス名（ラベンダー）だけ注意');
   assert(!/"t\d"/.test(JSON.stringify(p)) && !JSON.stringify(p).includes('exec?t='), 'プレビューに token を含めない');
 
   const w0 = e.writes.length;
   const r = e.applyEnrollment(p.fingerprint);
   assert.match(r.message, /3 名を登録しました/);
+  assert.match(r.message, /兄弟グループ管理/);
   const mw = e.writes.slice(w0).filter(w => w[0] === '園児マスター');
   assert(mw.every(w => w[2] !== 13), 'M列（QRコード）には書かない');
   assert(mw.every(w => w[2] < 15 || w[2] > 18), 'AutoCrat 列（O〜R）には書かない');
@@ -74,20 +76,16 @@ const grid = (e, n) => e.sheets[n].grid;
   const r21 = byId('21'), r22 = byId('22'), r23 = byId('23');
   assert.strictEqual(g.indexOf(r21), 9, 'マスターの最後の child_id の次の行に追加');
   assert.strictEqual(r21[1], '山田 三子');
-  assert.strictEqual(r21[18], 'F0001');
+  assert.strictEqual(r21[18] ?? '', '', 'family_id は空のまま');
   assert.match(r21[5], /^[0-9a-f]{40}$/);
   assert.strictEqual(r21[6], U + '?t=' + r21[5]);
   assert.match(r21[13], /qrserver.*data=/);
   assert.strictEqual(r21[12] ?? '', '');
-  assert.strictEqual(r22[18], 'F0004');
-  assert.strictEqual(byId('6')[18], 'F0004');
-  assert.strictEqual(e.props.FAMILY_ID_SEQ, '4');
+  assert.strictEqual(r22[18] ?? '', '');
+  assert.strictEqual(e.props.FAMILY_ID_SEQ, '3', 'family_id を発行しない');
   assert.strictEqual(r23[18] ?? '', '');
-  // 兄弟リンク: F0001 は3人、F0004 は2人。F0003 には触れない
-  assert.deepStrictEqual(byId('1').slice(8, 12), ['花子', 't2', '山田三子', r21[5]]);
-  assert.deepStrictEqual(r21.slice(8, 12), ['山田太郎', 't1', '山田花子', 't2']);
-  assert.deepStrictEqual(byId('6').slice(8, 12), ['鈴木七海', r22[5], '', '']);
-  assert.deepStrictEqual(byId('7').slice(8, 12), ['', '', '', ''], '他の組の未反映分には触れない');
+  assert(mw.every(w => w[2] < 9 || w[2] > 12) && mw.every(w => w[2] !== 19), 'sibling 列・family_id 列には書かない');
+  assert.deepStrictEqual(byId('1').slice(8, 12), ['花子', 't2', '', ''], '既存の兄弟には触れない');
   // 入力シート・所属_年度
   assert.deepStrictEqual(grid(e, '入力_月次_ベリー')[3].slice(0, 3), ['21', '山田 三子', 'ベリー']);
   assert.deepStrictEqual(grid(e, '入力_月次_ラベンダー')[2].slice(0, 3), ['22', '鈴木 七海', 'ラベンダー']);
@@ -100,9 +98,6 @@ const grid = (e, n) => e.sheets[n].grid;
   const p2 = e.previewEnrollment();
   assert.strictEqual(p2.items.length, 0);
   assert.strictEqual(p2.canApply, false);
-  // 兄弟の再計算は変更なし（全員一致）
-  const s = e.previewSiblingSync();
-  assert.deepStrictEqual(s.changedRows.map(c => c.child_id), ['7', '8'], '未反映は元からあった F0003 だけ');
 }
 
 // ---- 検証エラー ----
@@ -113,19 +108,12 @@ const grid = (e, n) => e.sheets[n].grid;
     er('C', '2023-06-01', 'ばら', FY),                                    // 対応表に無いクラス・指定なし
     er('D', '2024-06-01', 'ベリー', FY, '入力_月次_ない'),                 // 存在しない入力シート
     er('山田 太郎', '2020-05-01', 'ばら', FY, '入力_月次_ばら'),            // 重複登録
-    er('E', '2024-06-01', 'ベリー', FY, '', '3'),                         // F0002 が4人に
-    er('F', '2024-06-01', 'ベリー', FY, '', '', 'f1'),                    // 表記ゆれ
-    er('G', '2024-06-01', 'ベリー', FY, '', '', 'F0099'),                 // 存在しない family_id
-    er('H', '2024-06-01', 'ベリー', FY, '', '404'),                       // 存在しない兄弟
-    er('I', '2024-06-01', 'ベリー', FY, '', '1', 'F0002'),                // 兄弟と family_id が食い違い
     er('J', '2024/13/01', 'ベリー', FY),                                  // 読めない生年月日
   ]);
   const p = e.previewEnrollment();
   const msg = p.errors.join('\n');
-  [/2行目（A）: 入園年度を西暦4桁/, /3行目（B）: 入園年度 \d{4} は今年度/, /4行目（C）: クラス「ばら」は自動振り分けの対応表にありません。「入力シート」列で指定してください/,
-    /5行目（D）: 入力シート「入力_月次_ない」/, /6行目（山田 太郎）: 同じ氏名・生年月日の園児がすでに/, /7行目（E）: 兄弟が 4 人/,
-    /8行目（F）: family_id「f1」の表記ゆれ（「F0001」/, /9行目（G）: family_id F0099 は園児マスターにありません/,
-    /10行目（H）: 兄弟の child_id 404/, /11行目（I）: family_id F0002 と、兄弟 1 の family_id F0001 が違います/, /12行目（J）: 生年月日を読み取れません/,
+  [/2行目（A）: 入園年度を西暦4桁/, /3行目（B）: 入園年度 \d{4} は今年度/, /4行目（C）: クラス「ばら」は自動振り分けの対応表にありません（組番号は半角数字で、例: ポピー1）。「入力シート」列で指定してください/,
+    /5行目（D）: 入力シート「入力_月次_ない」/, /6行目（山田 太郎）: 同じ氏名・生年月日の園児がすでに/, /7行目（J）: 生年月日を読み取れません/,
   ].forEach(re => assert.match(msg, re));
   assert.strictEqual(p.canApply, false);
   assert.strictEqual(p.summary, '');
@@ -172,7 +160,7 @@ const grid = (e, n) => e.sheets[n].grid;
 {
   // 手入力（既存最大より大きい 50）と空欄が混在: 空欄は 51 から
   const e = makeWorld([
-    er('手入力', '2024-06-01', 'ベリー', FY, '', '', '', '50'),
+    er('手入力', '2024-06-01', 'ベリー', FY, '', '50'),
     er('自動1', '2024-07-01', 'ベリー', FY),
     er('自動2', '2024-08-01', 'ベリー', FY),
   ]);
@@ -186,23 +174,23 @@ const grid = (e, n) => e.sheets[n].grid;
 }
 {
   // 手入力が既存最大より小さい未使用番号でも採用、空欄は既存最大＋1（21）
-  const e = makeWorld([er('手入力', '2024-06-01', 'ベリー', FY, '', '', '', '15'), er('自動', '2024-07-01', 'ベリー', FY)]);
+  const e = makeWorld([er('手入力', '2024-06-01', 'ベリー', FY, '', '15'), er('自動', '2024-07-01', 'ベリー', FY)]);
   assert.deepStrictEqual(e.previewEnrollment().items.map(i => i.child_id), ['15', '21']);
 }
 {
   // 形式エラー（生の値で判定）と重複エラー
   const e = makeWorld([
-    er('全角', '2024-06-01', 'ベリー', FY, '', '', '', '３０'),
-    er('空白', '2024-06-02', 'ベリー', FY, '', '', '', ' 31'),
-    er('途中空白', '2024-06-03', 'ベリー', FY, '', '', '', '3 2'),
-    er('記号', '2024-06-04', 'ベリー', FY, '', '', '', '33-1'),
-    er('英字', '2024-06-05', 'ベリー', FY, '', '', '', 'A34'),
-    er('卒園児と重複', '2024-06-06', 'ベリー', FY, '', '', '', '8'),
-    er('所属と重複', '2024-06-07', 'ベリー', FY, '', '', '', '20'),
-    er('入力シートと重複', '2024-06-08', 'ベリー', FY, '', '', '', '9'),
-    er('先頭ゼロ', '2024-06-09', 'ベリー', FY, '', '', '', '007'),
-    er('バッチ1', '2024-06-10', 'ベリー', FY, '', '', '', '40'),
-    er('バッチ2', '2024-06-11', 'ベリー', FY, '', '', '', '040'),
+    er('全角', '2024-06-01', 'ベリー', FY, '', '３０'),
+    er('空白', '2024-06-02', 'ベリー', FY, '', ' 31'),
+    er('途中空白', '2024-06-03', 'ベリー', FY, '', '3 2'),
+    er('記号', '2024-06-04', 'ベリー', FY, '', '33-1'),
+    er('英字', '2024-06-05', 'ベリー', FY, '', 'A34'),
+    er('卒園児と重複', '2024-06-06', 'ベリー', FY, '', '8'),
+    er('所属と重複', '2024-06-07', 'ベリー', FY, '', '20'),
+    er('入力シートと重複', '2024-06-08', 'ベリー', FY, '', '9'),
+    er('先頭ゼロ', '2024-06-09', 'ベリー', FY, '', '007'),
+    er('バッチ1', '2024-06-10', 'ベリー', FY, '', '40'),
+    er('バッチ2', '2024-06-11', 'ベリー', FY, '', '040'),
   ], { master: g => { g[8][7] = '卒園'; return g; } });
   const msg = e.previewEnrollment().errors.join('\n');
   ['全角', '空白', '途中空白', '記号', '英字'].forEach(n => assert.match(msg, new RegExp(`（${n}）: child_id「.*」は半角数字だけ`)));
@@ -214,7 +202,7 @@ const grid = (e, n) => e.sheets[n].grid;
 }
 {
   // 数値セルの手入力も半角数字として受け付ける
-  const e = makeWorld([er('数値', '2024-06-01', 'ベリー', FY, '', '', '', 60)]);
+  const e = makeWorld([er('数値', '2024-06-01', 'ベリー', FY, '', 60)]);
   assert.deepStrictEqual(e.previewEnrollment().items.map(i => [i.child_id, i.idSource]), [['60', '手入力']]);
 }
 
@@ -266,29 +254,6 @@ for (const url of [undefined, 'https://script.google.com/macros/s/x/dev']) {
   assert.deepStrictEqual(grid(e, '新入園_登録').slice(1).map(x => x[RES]), ['登録済', '登録済']);
 }
 
-// ---- 兄弟ありの行が入力シートで止まっても、再開後に sibling 列まで更新する ----
-{
-  const e = makeWorld([er('鈴木 八重', '2023-01-01', 'ばら', FY, '入力_月次_ばら', '6')], { baraBroken: true });
-  const p = e.previewEnrollment();
-  assert.deepStrictEqual(p.errors, []);
-  assert.throws(() => e.applyEnrollment(p.fingerprint), /止まりました/);
-  const g = grid(e, '園児マスター');
-  const byId = id => g.find(x => String(x[0]) === id);
-  assert.strictEqual(byId('21')[18], 'F0004', '前回の実行で family_id までは書けている');
-  assert.strictEqual(byId('6')[18], 'F0004');
-  assert.deepStrictEqual(byId('6').slice(8, 12), ['', '', '', ''], 'sibling 列はまだ');
-  grid(e, '入力_月次_ばら')[1] = inputHeader.slice();
-  const p2 = e.previewEnrollment();
-  assert.deepStrictEqual(p2.errors, []);
-  assert.deepStrictEqual(p2.items.map(i => [i.child_id, i.resume, i.family_id]), [['21', true, 'F0004']]);
-  assert.strictEqual(p2.newPairs.length, 0, 'すでにつながっている組は「新しくつながる組」に出さない');
-  e.applyEnrollment(p2.fingerprint);
-  assert.deepStrictEqual(byId('6').slice(8, 12), ['鈴木八重', byId('21')[5], '', '']);
-  assert.deepStrictEqual(byId('21').slice(8, 12), ['鈴木六', 't6', '', '']);
-  assert.strictEqual(grid(e, '新入園_登録')[1][RES], '登録済');
-  assert.strictEqual(e.props.FAMILY_ID_SEQ, '4', 'family_id を二重に発行しない');
-}
-
 // ---- 自動採番は入力シートにだけ残った ID とも衝突しない・入力シートの重複はエラー ----
 {
   const e = makeWorld([er('A', '2024-06-01', 'ベリー', FY)]);
@@ -306,6 +271,77 @@ for (const url of [undefined, 'https://script.google.com/macros/s/x/dev']) {
   const p = e.previewEnrollment();
   grid(e, '新入園_登録')[1][4] = 'ラベンダー';
   assert.throws(() => e.applyEnrollment(p.fingerprint), /変更されました/);
+}
+
+// ---- 組番号つきクラス名（ポピー1 など） ----
+{
+  const e = makeWorld([
+    er('ポピー1の子', '2021-05-01', 'ポピー1', FY),
+    er('ポピー2の子', '2021-05-02', 'ポピー2', FY),
+    er('ラベンダーの子', '2025-05-03', 'ラベンダー', FY),
+    er('ポピー3の子', '2021-05-04', 'ポピー3', FY),       // マスターに無い組番号 → 注意のみ
+  ], { allClassSheets: true, master: g => { g[6][2] = 'ポピー1'; g[8][2] = 'ポピー2'; g[7][2] = 'ラベンダー'; return g; } });
+  const p = e.previewEnrollment();
+  assert.deepStrictEqual(p.errors, []);
+  assert.deepStrictEqual(p.items.map(i => [i.class, i.sheet]),
+    [['ポピー1', '入力_月次_ポピー'], ['ポピー2', '入力_月次_ポピー'], ['ラベンダー', '入力_月次_ラベンダー'], ['ポピー3', '入力_月次_ポピー']]);
+  const cw = p.warnings.filter(w => /クラス/.test(w));
+  assert.strictEqual(cw.length, 1);
+  assert.match(cw[0], /（ポピー3の子）: クラス「ポピー3」は園児マスターにまだ無いクラス名です/);
+  e.applyEnrollment(p.fingerprint);
+  const g = grid(e, '園児マスター');
+  assert.deepStrictEqual(g.slice(-4).map(x => x[2]), ['ポピー1', 'ポピー2', 'ラベンダー', 'ポピー3'], 'class は数字を外さない元の名前');
+  assert.deepStrictEqual(grid(e, '入力_月次_ポピー').slice(2).map(x => x[2]), ['ポピー1', 'ポピー2', 'ポピー3']);
+  assert.deepStrictEqual(grid(e, '所属_年度').slice(3).map(x => x[2]), ['ポピー1', 'ポピー2', 'ラベンダー', 'ポピー3']);
+}
+{
+  const e = makeWorld([
+    er('全角', '2021-05-01', 'ポピー１', FY),
+    er('組', '2021-05-02', 'ポピー組', FY),
+    er('数字だけ', '2021-05-03', '1', FY),
+    er('間に数字', '2021-05-04', 'ポ1ピー', FY),
+  ], { allClassSheets: true });
+  const msg = e.previewEnrollment().errors.join('\n');
+  ['全角', '組', '数字だけ', '間に数字'].forEach(n => assert.match(msg, new RegExp(`（${n}）: クラス「.*」は自動振り分けの対応表にありません`)));
+  assert.strictEqual(e.enrollSheetForClass_('ラベンダー1'), '入力_月次_ラベンダー');
+  assert.strictEqual(e.enrollSheetForClass_('toString1'), null);
+}
+
+// ---- 兄弟列の無い登録シート・sibling 列を削除済みの園児マスターでも登録できる ----
+{
+  const e = makeWorld([er('A', '2024-06-01', 'ベリー', FY)], {
+    master: g => g.map(r => r.filter((_, j) => j < 8 || j > 11)),
+  });
+  const p = e.previewEnrollment();
+  assert.deepStrictEqual(p.errors, []);
+  e.applyEnrollment(p.fingerprint);
+  const g = grid(e, '園児マスター');
+  const fcol = g[0].indexOf('family_id');
+  const added = g.find(x => String(x[0]) === '21');
+  assert.strictEqual(added[fcol] ?? '', '', 'family_id は空のまま');
+  assert.match(added[5], /^[0-9a-f]{40}$/);
+}
+{
+  // 以前の登録シート（兄弟の child_id・family_id 列つき）でも、その列は無視して登録できる
+  const oldH = ['child_id', '氏名', '生年月日', '性別', 'クラス', '入園年度', '入力シート', '兄弟の child_id', 'family_id', '結果', '登録した child_id', '登録日時'];
+  const e = makeWorld([['', 'A', '2024-06-01', '女', 'ベリー', String(FY), '', '1', 'F0001', '', '', '']], { enrollHeader: oldH });
+  const p = e.previewEnrollment();
+  assert.deepStrictEqual(p.errors, []);
+  e.applyEnrollment(p.fingerprint);
+  const g = grid(e, '園児マスター');
+  assert.strictEqual(g.find(x => String(x[0]) === '21')[18] ?? '', '');
+  assert.deepStrictEqual(g.filter(x => x[18] === 'F0001').length, 2, '既存の組は変わらない');
+  assert.deepStrictEqual(grid(e, '新入園_登録')[1].slice(9, 11), ['登録済', '21']);
+}
+
+// ---- 入力シートのフィルタ範囲の案内 ----
+{
+  const e = makeWorld([er('A', '2024-06-01', 'ベリー', FY), er('B', '2025-06-01', 'ラベンダー', FY)]);
+  e.sheets['入力_月次_ベリー'].getFilter = () => ({ getRange: () => ({ getLastRow: () => 3 }) });
+  e.sheets['入力_月次_ラベンダー'].getFilter = () => ({ getRange: () => ({ getLastRow: () => 10 }) });
+  const r = e.applyEnrollment(e.previewEnrollment().fingerprint);
+  assert.match(r.message, /「入力_月次_ベリー」のフィルタ範囲（3行目まで）の外に行が追加されました。フィルタの範囲を 4行目まで広げてください。/);
+  assert.doesNotMatch(r.message, /入力_月次_ラベンダー」のフィルタ/, '範囲内なら案内しない');
 }
 
 // ---- 管理者チェック ----
