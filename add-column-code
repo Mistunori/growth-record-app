@@ -44,6 +44,8 @@ function onOpen() {
     .addToUi();
 
   ui.createMenu('🎓 卒園児')
+    .addItem('卒園児の成長記録を印刷（A4）', 'openGraduatePrintDialog')
+    .addSeparator()
     .addItem('卒園児の記録を削除', 'openGraduateDeleteDialog')
     .addToUi();
 

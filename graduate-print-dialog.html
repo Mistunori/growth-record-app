@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic", Meiryo, sans-serif; font-size: 13px; color: #222; margin: 0; padding: 0; background: #faf8f4; }
+  .top { position: sticky; top: 0; z-index: 2; background: #faf8f4; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; }
+  .toolbar { background: #5a7a6a; }
+  .toolbar .count { color: #fff; flex: 1; text-align: center; font-weight: bold; }
+  button { font-size: 13px; padding: 5px 12px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; }
+  button:disabled { color: #aaa; cursor: default; }
+  .toolbar button { border-color: #fff; }
+  .primary { background: #2e7d52; color: #fff; border-color: #2e7d52 !important; }
+  .primary:hover:not(:disabled) { background: #1e6040; }
+  .primary:disabled { background: #9dbfac; border-color: #9dbfac !important; color: #fff; }
+  input[type=search] { flex: 1; min-width: 180px; font-size: 13px; padding: 5px 8px; border: 1px solid #ccc; border-radius: 4px; }
+  select, input[type=text], textarea { font-family: inherit; font-size: 13px; padding: 5px 6px; border: 1px solid #ccc; border-radius: 4px; background: #fff; }
+  .msg { padding: 6px 12px; font-size: 12px; white-space: pre-line; line-height: 1.6; }
+  .errors { color: #b00020; }
+  .warnings { color: #8a5a00; }
+  .list { border-collapse: collapse; width: 100%; background: #fff; }
+  .list th { background: #e8f0ec; text-align: left; font-weight: normal; color: #555; font-size: 12px; padding: 4px 8px; white-space: nowrap; }
+  .list td { padding: 4px 8px; border-bottom: 1px solid #f0f0f0; }
+  .list tr.row { cursor: pointer; }
+  .list tr.row:hover td { background: #f8f9fa; }
+  .list tr.sel td { background: #d0e8f8 !important; }
+  .list td.c { width: 28px; text-align: center; color: #378add; font-weight: bold; }
+  .sub { color: #777; font-size: 11px; margin-left: 4px; }
+  .empty { padding: 24px; text-align: center; color: #888; }
+  .edit { display: grid; grid-template-columns: 2fr 2fr 1fr; gap: 6px 10px; background: #fff; border: 1px solid #dfe6e1; border-radius: 6px; padding: 8px 12px; margin: 8px 12px; }
+  .edit label { font-size: 12px; color: #5a7a6a; }
+  .edit label.wide { grid-column: 1 / -1; }
+  .edit input, .edit textarea { display: block; width: 100%; margin-top: 2px; color: #222; }
+  .edit textarea { height: 74px; resize: vertical; line-height: 1.5; }
+  .foot { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 12px; }
+  .hidden { display: none !important; }
+
+  /* ---- 紙面。画面でも紙と同じ寸法（mm）で組むので、見えているとおりに印刷される ---- */
+  @page { size: A4 portrait; margin: 12mm; }
+  .sheet { width: 210mm; height: 297mm; padding: 12mm; margin: 12px auto; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.2); color: #222; }
+  /* 用紙の中身は 186×273mm。端数で次のページへあふれないよう 1mm 控える */
+  .inner { width: 186mm; height: 272mm; overflow: hidden; display: flex; flex-direction: column; }
+  .inner > * { flex: none; }
+  .head { text-align: center; border-bottom: .6mm solid #2e7d52; padding-bottom: 3mm; }
+  .head h1 { font-family: "Hiragino Maru Gothic ProN", "HG丸ｺﾞｼｯｸM-PRO", "HGMaruGothicMPRO", "Hiragino Sans", "Noto Sans JP", "Yu Gothic", Meiryo, sans-serif; font-size: 8mm; line-height: 1.2; font-weight: bold; color: #2e7d52; letter-spacing: .12em; margin: 0 0 2.5mm; overflow-wrap: anywhere; }
+  .head .name { font-size: 6.4mm; font-weight: bold; line-height: 1.25; margin-bottom: 2mm; overflow-wrap: anywhere; }
+  .meta { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 7mm; font-size: 3.5mm; line-height: 1.5; }
+  .meta b { font-weight: normal; color: #5a7a6a; margin-right: 1.5mm; }
+  .chart { margin-top: 2.5mm; }
+  .chart svg { display: block; width: 186mm; }
+  .source { font-size: 2.5mm; line-height: 1.4; color: #666; margin-top: .5mm; }
+  .ms { border-collapse: collapse; width: 100%; margin-top: 3mm; font-size: 3.6mm; line-height: 1.3; }
+  .ms th, .ms td { padding: 1.05mm 2mm; text-align: center; border-bottom: .2mm solid #d5ded8; }
+  .ms th { background: #e8f0ec; color: #444; font-weight: normal; }
+  .ms td:first-child, .ms th:first-child { text-align: left; }
+  .ms tr.key td { font-weight: bold; }
+  .ms tr.grow td { background: #e8f0ec; font-weight: bold; font-size: 4.2mm; color: #1e6040; border-bottom: none; }
+  .ms small { display: block; font-size: 2.6mm; font-weight: normal; color: #555; }
+  .message { margin-top: auto; padding: 3mm 5mm 0; text-align: center; font-size: 3.7mm; line-height: 1.75; }
+  .message div { min-height: 1.75em; text-wrap: balance; overflow-wrap: anywhere; }
+  .message div:first-child { font-size: 4.6mm; font-weight: bold; color: #2e7d52; }
+  .sign { text-align: right; margin-top: 2.5mm; font-size: 3.7mm; line-height: 1.5; }
+  .sign .nursery { font-size: 4.6mm; font-weight: bold; }
+  .sheet, .sheet * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+
+  @media print {
+    html, body { background: #fff; }
+    .noprint { display: none !important; }
+    .sheet { width: 186mm; height: 272mm; padding: 0; margin: 0; box-shadow: none; break-inside: avoid; break-after: page; }
+    .sheet:last-child { break-after: auto; }
+  }
+</style>
+</head>
+<body>
+<div class="top noprint">
+  <div class="bar toolbar">
+    <button id="allBtn" disabled>表示中を全員選択</button>
+    <button id="clearBtn" disabled>選択を解除</button>
+    <button id="backBtn" class="hidden">園児の選択に戻る</button>
+    <span class="count" id="count">選択中: 0名</span>
+    <button id="nextBtn" class="primary" disabled>紙面を確認（0名）</button>
+    <button id="printBtn" class="primary hidden">印刷する</button>
+  </div>
+  <div class="bar" id="filters">
+    <input id="q" type="search" placeholder="氏名・クラス・child_id で検索">
+    <select id="cls" title="クラスで絞り込み"></select>
+    <select id="status" title="在園・卒園で絞り込み">
+      <option value="">在園・卒園: すべて</option>
+      <option value="in">在園のみ</option>
+      <option value="out">卒園のみ</option>
+    </select>
+  </div>
+  <div id="msgs"></div>
+</div>
+<div id="edit" class="edit noprint hidden">
+  <label>タイトル<input id="fTitle" type="text" maxlength="30"></label>
+  <label>園名<input id="fNursery" type="text" maxlength="40"></label>
+  <label>発行年月<input id="fIssued" type="text" maxlength="20" placeholder="2027年3月"></label>
+  <label class="wide">メッセージ（1行目は見出しとして大きく印刷します）<textarea id="fMessage" maxlength="600"></textarea></label>
+</div>
+<div id="main" class="noprint"><div class="empty">読み込み中…</div></div>
+<div id="pages"></div>
+<div class="foot noprint"><button id="closeBtn">閉じる</button></div>
+
+<script>
+  // サーバーから届くのは child_id / 氏名 / クラス / 生年月日 / 性別 / 在園・卒園 / 身長・体重だけ（保護者用の URL などは届かない）。
+  // 画面と紙面に出す文字はすべて textContent と SVG の DOM で入れる（HTML として埋め込まない）。
+  const NOISE_RE = /[\s\u200B-\u200F\uFEFF]+/g;
+  const NO_CLASS = '（クラスなし）';
+  const FIELDS = { title: 'fTitle', nursery: 'fNursery', issued: 'fIssued', message: 'fMessage' };
+  const METRICS = {
+    h: { label: '身長', unit: 'cm', color: '#2e7d52' },
+    w: { label: '体重', unit: 'kg', color: '#b3621b' },
+  };
+  const KIND = { first: 'さいしょの記録', middle: '途中の節目', last: 'さいごの記録' };
+  const CHART_MIN = 44, CHART_MAX = 80; // グラフ1つの高さ（mm）。余白に合わせてこの間で決める
+  let data = null;             // { defaults, logUpdatedAt, rows }
+  let selected = new Set();
+  let step = 'list';           // list / busy / pages
+  let pages = null;            // { children, refs }
+  let timer = null;
+
+  const $ = id => document.getElementById(id);
+  function el(tag, text, cls) {
+    const e = document.createElement(tag);
+    if (text != null) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+  }
+  function errText(err) { return 'エラー: ' + (err && err.message ? err.message : err); }
+  function showMsgs(list) {
+    $('msgs').textContent = '';
+    list.filter(m => m && m[0]).forEach(m => $('msgs').appendChild(el('div', m[0], 'msg ' + (m[1] || ''))));
+  }
+
+  // ---- 園児の選択 ----
+  function visibleRows() {
+    const q = $('q').value.replace(NOISE_RE, '').toLowerCase();
+    const cls = $('cls').value, st = $('status').value;
+    return data.rows.filter(r => (cls === '' || (r.class || NO_CLASS) === cls)
+      && (st === '' || (st === 'out') === r.graduated)
+      && (!q || [r.name, r.class, r.child_id].some(s => String(s).replace(NOISE_RE, '').toLowerCase().indexOf(q) !== -1)));
+  }
+  function renderList() {
+    const main = $('main');
+    main.textContent = '';
+    const rows = visibleRows();
+    if (!rows.length) main.appendChild(el('div', '該当する園児はいません', 'empty'));
+    else {
+      const t = el('table', null, 'list'), hr = el('tr');
+      ['', '氏名', 'クラス', '在園／卒園', '生年月日', '記録'].forEach(h => hr.appendChild(el('th', h)));
+      t.appendChild(hr);
+      rows.forEach(r => {
+        const on = selected.has(r.child_id);
+        const tr = el('tr', null, 'row' + (on ? ' sel' : ''));
+        tr.appendChild(el('td', on ? '✓' : '', 'c'));
+        const n = el('td');
+        n.appendChild(el('span', r.name || '（氏名なし）'));
+        n.appendChild(el('span', r.child_id, 'sub'));
+        tr.appendChild(n);
+        [r.class || '—', r.graduated ? '卒園' : '在園', r.birthday || '—', r.months ? r.months + 'か月分' : '記録なし']
+          .forEach(v => tr.appendChild(el('td', v)));
+        tr.addEventListener('click', () => { if (on) selected.delete(r.child_id); else selected.add(r.child_id); renderList(); });
+        t.appendChild(tr);
+      });
+      main.appendChild(t);
+    }
+    refresh(rows);
+  }
+  function refresh(rows) {
+    const list = step === 'list', paper = step === 'pages';
+    ['allBtn', 'clearBtn', 'nextBtn', 'filters', 'main'].forEach(id => $(id).classList.toggle('hidden', paper));
+    ['backBtn', 'printBtn', 'edit', 'pages'].forEach(id => $(id).classList.toggle('hidden', !paper));
+    $('count').textContent = paper ? 'A4縦 ' + pages.children.length + '枚' : '選択中: ' + selected.size + '名';
+    $('nextBtn').textContent = '紙面を確認（' + selected.size + '名）';
+    $('nextBtn').disabled = !list || !selected.size;
+    $('allBtn').disabled = !list || !(rows && rows.length);
+    $('clearBtn').disabled = !list || !selected.size;
+  }
+  function listNote() {
+    return ['数値は「縦持ちログ」から読みます（最終更新: ' + (data.logUpdatedAt || '不明') + '）。入力シートを直したあとは、先に「② 入力→縦持ちログ更新」を実行してください。', ''];
+  }
+
+  // ---- 文字の整形 ----
+  function ymText(ym) { const p = ym.split('-'); return Number(p[0]) + '年' + Number(p[1]) + '月'; }
+  function dateText(d) { const p = d.split('-'); return ymText(p[0] + '-' + p[1]) + Number(p[2]) + '日'; }
+  function ageText(age) {
+    const y = Math.floor(age / 12), m = age % 12;
+    return y === 0 && m ? m + 'か月' : y + '歳' + (m ? m + 'か月' : '');
+  }
+  function signed(n) { return (n > 0 ? '+' : n < 0 ? '−' : '±') + Math.abs(n).toFixed(1); }
+
+  // ---- グラフ（SVG。座標の単位は mm） ----
+  function svg(tag, attrs, text) {
+    const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    Object.keys(attrs || {}).forEach(k => e.setAttribute(k, attrs[k]));
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function niceStep(span, target) {
+    return [0.5, 1, 2, 5, 10, 20, 50].find(s => span / s <= target) || 100;
+  }
+  function xAxis(points) {
+    const byAge = points.every(p => p.age !== null);
+    const x = p => { if (byAge) return p.age; const s = p.ym.split('-').map(Number); return s[0] * 12 + s[1] - 1; };
+    const all = points.map(x);
+    // 目盛りの起点: 月齢なら誕生日、年月なら4月
+    const base = byAge ? 0 : 3;
+    let lo = Math.min(...all), hi = Math.max(...all);
+    lo = Math.floor((lo - base) / 12) * 12 + base;
+    hi = Math.ceil((hi - base) / 12) * 12 + base;
+    if (hi === lo) hi += 12;
+    const every = hi - lo <= 12 ? 3 : hi - lo <= 24 ? 6 : 12;
+    const ticks = [];
+    for (let v = lo; v <= hi; v += every) ticks.push({ v, text: byAge ? ageText(v) : ymText(Math.floor(v / 12) + '-' + (v % 12 + 1)) });
+    return { byAge, x, lo, hi, ticks };
+  }
+  function drawChart(child, key, H) {
+    const M = METRICS[key], W = 186;
+    const L = 12, R = W - 11, T = 8, B = H - 6;
+    const root = svg('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': M.label + 'のグラフ' });
+    root.style.height = H + 'mm';
+    root.style.fontFamily = 'inherit';
+    const text = (x, y, s, a) => root.appendChild(svg('text', Object.assign({ x, y, 'font-size': 2.9, fill: '#555' }, a), s));
+    text(0, 4.6, M.label + '（' + M.unit + '）', { 'font-size': 4, 'font-weight': 'bold', fill: '#222' });
+    const own = child.points.filter(p => p[key] !== null);
+    if (!own.length) {
+      root.appendChild(svg('rect', { x: L, y: T, width: R - L, height: B - T, fill: '#faf8f4', stroke: '#d5ded8', 'stroke-width': .2 }));
+      text((L + R) / 2, (T + B) / 2 + 1.5, M.label + 'の記録なし', { 'text-anchor': 'middle', 'font-size': 4.2, fill: '#777' });
+      return root;
+    }
+    const ax = xAxis(child.points); // 身長と体重で横軸をそろえる
+    const ref = ax.byAge && child.gender ? pages.refs[child.gender][key] : [];
+    const band = [];
+    for (let a = ax.lo; a <= ax.hi; a++) if (ref[a]) band.push({ a, r: ref[a] });
+
+    let lo = Math.min(...own.map(p => p[key]), ...band.map(b => b.r.p3));
+    let hi = Math.max(...own.map(p => p[key]), ...band.map(b => b.r.p97));
+    const every = niceStep(Math.max(hi - lo, key === 'h' ? 4 : 2), 6);
+    lo = Math.floor((lo - every * .15) / every) * every;
+    hi = Math.ceil((hi + every * .15) / every) * every;
+    const X = v => +(L + (v - ax.lo) / (ax.hi - ax.lo) * (R - L)).toFixed(2);
+    const Y = v => +(B - (v - lo) / (hi - lo) * (B - T)).toFixed(2);
+    const path = list => list.map((p, i) => (i ? 'L' : 'M') + p[0] + ' ' + p[1]).join('');
+
+    if (band.length > 1) {
+      const up = band.map(b => [X(b.a), Y(b.r.p97)]), down = band.map(b => [X(b.a), Y(b.r.p3)]).reverse();
+      root.appendChild(svg('path', { d: path(up.concat(down)) + 'Z', fill: '#e6e6e3' }));
+    }
+    for (let i = 0; lo + i * every <= hi + 1e-9; i++) {
+      const v = lo + i * every;
+      root.appendChild(svg('line', { x1: L, x2: R, y1: Y(v), y2: Y(v), stroke: '#cfd6d1', 'stroke-width': .15 }));
+      text(L - 1.5, Y(v) + 1, String(+v.toFixed(1)), { 'text-anchor': 'end' });
+    }
+    ax.ticks.forEach(t => {
+      root.appendChild(svg('line', { x1: X(t.v), x2: X(t.v), y1: T, y2: B, stroke: '#cfd6d1', 'stroke-width': .15 }));
+      text(X(t.v), B + 4.2, t.text, { 'text-anchor': 'middle' });
+    });
+    if (band.length > 1) {
+      root.appendChild(svg('path', { d: path(band.map(b => [X(b.a), Y(b.r.p50)])), fill: 'none', stroke: '#8a8a86', 'stroke-width': .3, 'stroke-dasharray': '1.4 1' }));
+    }
+
+    const xy = own.map(p => [X(ax.x(p)), Y(p[key])]);
+    root.appendChild(svg('path', { d: path(xy), fill: 'none', stroke: M.color, 'stroke-width': .7, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+    const last = xy.length - 1;
+    xy.forEach((p, i) => {
+      const edge = i === 0 || i === last;
+      if (!edge && own.length > 30) return; // 点が多いと数珠つなぎに見えるので、線だけにする
+      root.appendChild(svg('circle', { cx: p[0], cy: p[1], r: edge ? 1.2 : .8, fill: M.color, stroke: '#fff', 'stroke-width': edge ? .3 : .12 }));
+    });
+    // 数字を添えるのは最初と最後の点だけ
+    const mark = (i, dy) => text(Math.min(Math.max(xy[i][0], L + 8), R - 8), Math.min(Math.max(xy[i][1] + dy, T + 3), B - 1), own[i][key].toFixed(1) + M.unit,
+      { 'text-anchor': 'middle', 'font-size': 3.5, 'font-weight': 'bold', fill: '#222', stroke: '#fff', 'stroke-width': .9, 'paint-order': 'stroke', 'stroke-linejoin': 'round' });
+    mark(last, -2.6);
+    if (last > 0) mark(0, 5);
+
+    // 凡例
+    const legend = band.length > 1;
+    let lx = legend ? 75 : R - 19;
+    root.appendChild(svg('line', { x1: lx, x2: lx + 7, y1: 3.6, y2: 3.6, stroke: M.color, 'stroke-width': .7 }));
+    root.appendChild(svg('circle', { cx: lx + 3.5, cy: 3.6, r: .9, fill: M.color }));
+    text(lx + 8.5, 4.6, 'お子さま');
+    if (legend) {
+      root.appendChild(svg('rect', { x: lx + 24, y: 2, width: 7, height: 3.2, fill: '#e6e6e3' }));
+      text(lx + 32.5, 4.6, '標準の範囲（3〜97%）');
+      root.appendChild(svg('line', { x1: lx + 67, x2: lx + 74, y1: 3.6, y2: 3.6, stroke: '#8a8a86', 'stroke-width': .3, 'stroke-dasharray': '1.4 1' }));
+      text(lx + 75.5, 4.6, 'まんなか（50%）');
+    }
+    return root;
+  }
+
+  // ---- 節目の表 ----
+  function milestoneTable(child) {
+    const t = el('table', null, 'ms');
+    const row = (cells, cls, tag) => { const tr = el('tr', null, cls); cells.forEach(c => tr.appendChild(c instanceof Node ? c : el(tag || 'td', c))); t.appendChild(tr); };
+    const hasAge = child.points.some(p => p.age !== null);
+    row(['', '年月'].concat(hasAge ? ['年齢'] : [], '身長', '体重'), '', 'th');
+    if (!child.milestones.length) {
+      const td = el('td', '記録なし'); td.colSpan = 4; td.style.textAlign = 'center';
+      row([td]);
+      return t;
+    }
+    const only = child.milestones.length === 1;
+    child.milestones.forEach(m => row([only ? '記録' : KIND[m.kind], ymText(m.ym)].concat(hasAge ? [m.age === null ? '—' : ageText(m.age)] : [],
+      m.h === null ? '記録なし' : m.h.toFixed(1) + 'cm', m.w === null ? '記録なし' : m.w.toFixed(1) + 'kg'), m.kind === 'middle' ? '' : 'key'));
+    const head = el('td', 'この間の伸び'); head.colSpan = hasAge ? 3 : 2;
+    row([head].concat(['h', 'w'].map(k => {
+      const g = child.growth[k];
+      const td = el('td', g ? signed(g.diff) + METRICS[k].unit : '—');
+      // 片方だけ記録の期間が違うときは、どの期間の伸びかを添える
+      if (g && (g.from !== child.period.from || g.to !== child.period.to)) td.appendChild(el('small', ymText(g.from) + '〜' + ymText(g.to)));
+      return td;
+    })), 'grow');
+    return t;
+  }
+
+  // ---- 紙面 ----
+  function buildSheet(child, f) {
+    const sheet = el('section', null, 'sheet'), inner = el('div', null, 'inner');
+    sheet.appendChild(inner);
+    const head = el('div', null, 'head');
+    head.appendChild(el('h1', f.title));
+    head.appendChild(el('div', child.name || '（氏名なし）', 'name'));
+    const meta = el('div', null, 'meta');
+    [['生年月日', child.birthday ? dateText(child.birthday) : '—'], ['クラス', child.class || '—'],
+      ['記録期間', child.period ? ymText(child.period.from) + (child.period.from === child.period.to ? '' : '〜' + ymText(child.period.to)) : '記録なし']]
+      .forEach(p => { const s = el('span'); s.appendChild(el('b', p[0])); s.appendChild(document.createTextNode(p[1])); meta.appendChild(s); });
+    head.appendChild(meta);
+    inner.appendChild(head);
+    const boxes = ['h', 'w'].map(k => {
+      const c = el('div', null, 'chart');
+      c.dataset.key = k;
+      c.style.height = CHART_MIN + 'mm';
+      inner.appendChild(c);
+      return c;
+    });
+    if (child.gender && child.points.some(p => p.age !== null && p.age <= 78)) {
+      inner.appendChild(el('div', '灰色の帯は、こども家庭庁「令和5年度 乳幼児身体発育調査」にもとづく標準的な範囲（3〜97パーセンタイル）です。データのある6歳6か月まで表示しています。', 'source'));
+    }
+    inner.appendChild(milestoneTable(child));
+    const msg = el('div', null, 'message');
+    if (f.message) f.message.split('\n').forEach(line => msg.appendChild(el('div', line)));
+    inner.appendChild(msg);
+    const sign = el('div', null, 'sign');
+    sign.appendChild(el('div', f.issued));
+    sign.appendChild(el('div', f.nursery, 'nursery'));
+    inner.appendChild(sign);
+    return { child, sheet, inner, sign, boxes };
+  }
+  /** 余っている高さをグラフに配る。最小のグラフでも入りきらなければ false */
+  function fitSheet(s) {
+    const box = s.inner.getBoundingClientRect();
+    const mm = box.height / 272;
+    // 表の下から紙面の下端までのうち、メッセージと署名が使わない高さが「空き」
+    const table = s.inner.querySelector('.ms').getBoundingClientRect().bottom;
+    const msg = s.inner.querySelector('.message').getBoundingClientRect();
+    const below = s.sign.getBoundingClientRect().bottom - msg.top; // メッセージと署名に必要な高さ
+    const free = (box.bottom - table - below) / mm;
+    const H = Math.max(CHART_MIN, Math.min(CHART_MAX, CHART_MIN + (free - 4) / 2));
+    s.boxes.forEach(c => { c.style.height = H + 'mm'; c.appendChild(drawChart(s.child, c.dataset.key, +H.toFixed(1))); });
+    return free >= 1;
+  }
+  function renderPages() {
+    clearTimeout(timer);
+    timer = null;
+    const f = {};
+    Object.keys(FIELDS).forEach(k => { f[k] = $(FIELDS[k]).value.trim(); });
+    const wrap = $('pages');
+    wrap.textContent = '';
+    const sheets = pages.children.map(c => buildSheet(c, f));
+    sheets.forEach(s => wrap.appendChild(s.sheet));
+    const over = sheets.filter(s => !fitSheet(s));
+    const label = c => (c.name || '氏名なし') + '（' + c.child_id + '）';
+    const notes = pages.children.filter(c => c.notes.length).map(c => label(c) + ': ' + c.notes.join('、'));
+    showMsgs([
+      over.length ? ['1ページに入りきらない園児がいます。メッセージを短くしてください: ' + over.slice(0, 5).map(s => label(s.child)).join('、') + (over.length > 5 ? ' ほか' : ''), 'errors'] : null,
+      notes.length ? ['確認してください（このまま印刷もできます）\n' + notes.slice(0, 5).join('\n') + (notes.length > 5 ? '\nほか ' + (notes.length - 5) + '名' : ''), 'warnings'] : null,
+      ['印刷画面では、用紙サイズ「A4」、倍率「100%」（既定）のまま印刷してください。送信先を「PDF に保存」にすると PDF にもできます。', ''],
+    ]);
+    $('printBtn').disabled = over.length > 0;
+  }
+
+  // ---- 操作 ----
+  function openPages() {
+    step = 'busy';
+    refresh();
+    showMsgs([['紙面を作成中…', '']]);
+    google.script.run
+      .withSuccessHandler(res => { pages = res; step = 'pages'; refresh(); renderPages(); window.scrollTo(0, 0); })
+      .withFailureHandler(err => { step = 'list'; renderList(); showMsgs([[errText(err), 'errors']]); })
+      // 画面の一覧と同じ順（クラス → child_id）で印刷する
+      .getGraduatePrintPages(data.rows.filter(r => selected.has(r.child_id)).map(r => r.child_id));
+  }
+  function load() {
+    google.script.run
+      .withSuccessHandler(res => {
+        data = res;
+        const cmp = (a, b) => String(a).localeCompare(String(b), 'ja', { numeric: true });
+        data.rows.sort((a, b) => cmp(a.class, b.class) || cmp(a.child_id, b.child_id));
+        Object.keys(FIELDS).forEach(k => { $(FIELDS[k]).value = res.defaults[k]; });
+        [''].concat([...new Set(data.rows.map(r => r.class || NO_CLASS))]).forEach(v => {
+          const o = el('option', v === '' ? '全クラス' : v);
+          o.value = v;
+          $('cls').appendChild(o);
+        });
+        renderList();
+        showMsgs([listNote()]);
+      })
+      .withFailureHandler(err => { $('main').textContent = ''; showMsgs([[errText(err), 'errors']]); })
+      .getGraduatePrintData();
+  }
+
+  $('q').addEventListener('input', () => data && renderList());
+  $('cls').addEventListener('change', () => data && renderList());
+  $('status').addEventListener('change', () => data && renderList());
+  $('allBtn').addEventListener('click', () => { visibleRows().forEach(r => selected.add(r.child_id)); renderList(); });
+  $('clearBtn').addEventListener('click', () => { selected.clear(); renderList(); });
+  $('nextBtn').addEventListener('click', openPages);
+  $('backBtn').addEventListener('click', () => { clearTimeout(timer); $('pages').textContent = ''; step = 'list'; renderList(); showMsgs([listNote()]); });
+  Object.keys(FIELDS).forEach(k => $(FIELDS[k]).addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(renderPages, 250); }));
+  $('printBtn').addEventListener('click', () => {
+    if (timer) renderPages(); // 入力した直後でも、最後の文字まで紙面に入れてから印刷する
+    if (!$('printBtn').disabled) window.print();
+  });
+  $('closeBtn').addEventListener('click', () => google.script.host.close());
+  load();
+</script>
+</body>
+</html>
