@@ -96,7 +96,7 @@ function readBelongsTable_() {
     if (isBlankValue_(v[i][ci])) continue;
     rows.push({ rowNum: i + 1, cid: normalizeId_(v[i][ci]), fy: Number(v[i][fi]), cls: String(v[i][ni] == null ? '' : v[i][ni]).trim() });
   }
-  return { sh, ci, fi, ni, rows };
+  return { sh, ci, fi, ni, nameCol: h.indexOf('name'), rows };
 }
 
 /** 対象の入力シートを1枚ずつ読む。rowOf は child_id → 行番号（同じシートに2行あるときは最初の行） */
@@ -402,9 +402,13 @@ function writeClassChangeBelongs_(ops, fy, mode) {
   if (lack > 0) b.sh.insertRowsAfter(b.sh.getMaxRows(), lack);
   b.sh.getRange(first, b.ci + 1, add.length, 1).setNumberFormat('@');
   // 1回で書く（途中で止まって、年度やクラスの無い行が残らないように）
-  b.sh.getRange(first, 1, add.length, Math.max(b.ci, b.fi, b.ni) + 1).setValues(add.map(op => {
-    const out = new Array(Math.max(b.ci, b.fi, b.ni) + 1).fill('');
+  // name 列があれば氏名も入れる。数式で出している列なら触らない（値を入れると配列数式が壊れるため）
+  const hasName = b.nameCol !== -1 && !b.sh.getRange(1, b.nameCol + 1, first - 1, 1).getFormulas().some(([f]) => f);
+  const width = Math.max(b.ci, b.fi, b.ni, hasName ? b.nameCol : -1) + 1;
+  b.sh.getRange(first, 1, add.length, width).setValues(add.map(op => {
+    const out = new Array(width).fill('');
     out[b.ci] = op.cid; out[b.fi] = fy; out[b.ni] = op.to;
+    if (hasName) out[b.nameCol] = op.rawName;
     return out;
   }));
 }

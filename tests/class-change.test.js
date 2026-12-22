@@ -132,6 +132,16 @@ const WRITABLE = [3, 8]; // class・在園／卒園
   assert.strictEqual(snap(e), before);
 }
 
+// ---- 所属_年度に name 列（child_id, name, fy, class）があれば氏名も入れる。数式の列には入れない ----
+for (const formula of [false, true]) {
+  const e = world();
+  const b = g(e, '所属_年度');
+  b.forEach((r, i) => { b[i] = [r[0], i ? '氏名' : 'name', r[1], r[2]]; });
+  if (formula) e.sheets['所属_年度'].formulas = { '1,2': '=ARRAYFORMULA(x)' };
+  run(e, year());
+  assert.deepStrictEqual(b.find(r => r[0] === '1' && r[2] === FY + 1), ['1', formula ? '' : '山田 太郎', FY + 1, 'ミント1']);
+}
+
 // ---- 指定漏れ・変更しない・不正なクラス名 ----
 {
   const e = world();

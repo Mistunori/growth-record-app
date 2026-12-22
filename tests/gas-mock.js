@@ -41,6 +41,7 @@ function makeSheet(name, grid, log) {
         getValues: () => { const o = []; for (let i = 0; i < nr; i++) { const row = []; for (let j = 0; j < nc; j++) row.push(((grid[r - 1 + i] || [])[c - 1 + j]) ?? ''); o.push(row); } return o; },
         setValues: v => { v.forEach((row, i) => row.forEach((x, j) => { grid[r - 1 + i] = grid[r - 1 + i] || []; grid[r - 1 + i][c - 1 + j] = x; log.push([name, r + i, c + j, x]); })); return range; },
         setValue: x => { grid[r - 1] = grid[r - 1] || []; grid[r - 1][c - 1] = x; log.push([name, r, c, x]); },
+        getFormulas: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => (sh.formulas || {})[(r + i) + ',' + (c + j)] || '')),
         getNotes: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => notes[(r + i) + ',' + (c + j)] || '')),
         setNote: t => { notes[r + ',' + c] = t; },
         setNumberFormat: f => { formats.push([r, c, nr, nc, f]); }, copyTo() {},
