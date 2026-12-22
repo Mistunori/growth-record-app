@@ -5,47 +5,54 @@
 <meta charset="utf-8">
 <style>
   * { box-sizing: border-box; }
-  body { font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; font-size: 13px; color: #222; margin: 0; padding: 0; }
+  body { font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; font-size: 13px; color: #222; margin: 0; padding: 0; background: #faf8f4; }
   .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; border-bottom: 1px solid #eee; }
-  .top { position: sticky; top: 0; background: #fff; z-index: 2; }
+  .top { position: sticky; top: 0; background: #faf8f4; z-index: 2; }
+  .toolbar { background: #5a7a6a; border-bottom: none; }
+  .toolbar .hint { color: #e8f0ec; flex: 1; text-align: center; }
+  .toolbar button { border-color: #fff; }
   button { font-size: 13px; padding: 5px 12px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; }
   button:disabled { color: #aaa; cursor: default; }
-  .primary { background: #1a73e8; color: #fff; border-color: #1a73e8; }
-  .primary:disabled { background: #9bbbe8; border-color: #9bbbe8; color: #fff; }
+  .primary { background: #2e7d52; color: #fff; border-color: #2e7d52; }
+  .primary:hover:not(:disabled) { background: #1e6040; border-color: #1e6040; }
+  .primary:disabled { background: #9dbfac; border-color: #9dbfac; color: #fff; }
+  .toolbar .primary { border-color: #2e7d52; }
   .hint { color: #666; font-size: 12px; }
   .spacer { flex: 1; }
   input[type=search] { flex: 1; min-width: 180px; font-size: 13px; padding: 5px 8px; border: 1px solid #ccc; border-radius: 4px; }
   .tabs button { border-radius: 14px; padding: 3px 10px; }
-  .tabs button.on { background: #e8f0fe; border-color: #1a73e8; color: #1a73e8; font-weight: bold; }
+  .tabs button.on { background: #e8f0ec; border-color: #5a7a6a; color: #2e5a44; font-weight: bold; }
   label.chk { font-size: 12px; white-space: nowrap; }
   .chips { min-height: 0; }
-  .chip { display: inline-flex; align-items: center; gap: 4px; background: #e8f0fe; border-radius: 12px; padding: 2px 4px 2px 8px; font-size: 12px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; background: #d0e8f8; border-radius: 12px; padding: 2px 4px 2px 8px; font-size: 12px; }
   .chip button { border: none; background: transparent; padding: 0 4px; font-size: 13px; line-height: 1; }
-  .chip.count { background: #1a73e8; color: #fff; padding-right: 8px; font-weight: bold; }
+  .chip.count { background: #378add; color: #fff; padding-right: 8px; font-weight: bold; }
   .msg { padding: 4px 12px; font-size: 12px; }
   .errors { color: #b00020; }
   .warnings { color: #8a5a00; }
   .ok { color: #137333; font-weight: bold; }
   ul { margin: 2px 0; padding-left: 18px; }
   table { border-collapse: collapse; width: 100%; }
-  th { background: #f3f3f3; text-align: left; font-weight: normal; color: #555; font-size: 12px; padding: 4px 8px; border-bottom: 1px solid #ddd; white-space: nowrap; }
+  th { background: #e8f0ec; text-align: left; font-weight: normal; color: #555; font-size: 12px; padding: 4px 8px; border-bottom: 1px solid #ddd; white-space: nowrap; }
   td { padding: 4px 8px; border-bottom: 1px solid #f0f0f0; vertical-align: middle; }
   tr.row { cursor: pointer; }
   tr.row:hover td { background: #f8f9fa; }
   tr.changed td { background: #fff4d6; }
   tr.changed:hover td { background: #ffecb3; }
-  tr.sel td { background: #d2e3fc !important; }
+  tr.sel td { background: #d0e8f8 !important; border-top: 1px solid #378add; border-bottom: 1px solid #378add; }
+  tr.sel td:first-child { border-left: 2px solid #378add; }
+  tr.sel td:last-child { border-right: 2px solid #378add; }
   td.g { width: 72px; text-align: center; }
-  td.c { width: 28px; text-align: center; color: #1a73e8; font-weight: bold; }
+  td.c { width: 28px; text-align: center; color: #378add; font-weight: bold; }
   .badge { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 26px; padding: 0 6px; border-radius: 13px; color: #fff; font-weight: bold; font-size: 12px; cursor: pointer; }
-  .badge.new { background: #fff !important; color: #1a73e8; border: 2px dashed #1a73e8; }
+  .badge.new { background: #fff !important; color: #2e7d52; border: 2px dashed #2e7d52; }
   .badge.bad { background: #b00020 !important; }
   .name { font-size: 14px; }
   .sub { color: #777; font-size: 11px; margin-left: 4px; }
   .grad { display: inline-block; font-size: 10px; color: #fff; background: #888; border-radius: 3px; padding: 0 4px; margin-left: 4px; vertical-align: 1px; }
   .empty { padding: 24px; text-align: center; color: #888; }
   #overlay { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: none; align-items: center; justify-content: center; z-index: 10; }
-  #overlay .box { background: #fff; border-radius: 8px; padding: 16px 18px; width: 460px; max-height: 80vh; overflow: auto; box-shadow: 0 4px 20px rgba(0,0,0,.25); }
+  #overlay .box { background: #faf8f4; border-radius: 8px; padding: 16px 18px; width: 460px; max-height: 80vh; overflow: auto; box-shadow: 0 4px 20px rgba(0,0,0,.25); }
   #overlay .text { white-space: pre-line; margin-bottom: 14px; line-height: 1.6; }
   #overlay .btns { text-align: right; }
   #overlay .btns button { margin-left: 8px; }
@@ -53,11 +60,10 @@
 </head>
 <body>
 <div class="top">
-  <div class="bar">
+  <div class="bar toolbar">
     <button id="groupBtn" disabled>グループ化</button>
     <button id="ungroupBtn" disabled>グループ解除</button>
     <span class="hint" title="丸バッジをクリックすると、その組の全員を選択します">行をクリックして選択（複数可）</span>
-    <span class="spacer"></span>
     <button id="saveBtn" class="primary" disabled>マスタに保存（変更 0件）</button>
   </div>
   <div class="bar">
@@ -83,6 +89,7 @@
   const FID_RE = /^F(\d{4})$/;
   const NOISE_RE = /[\s\u200B-\u200F\uFEFF]+/g;
   const WARN_SIZE = 5;
+  const COLORS = ['#e74c3c', '#e67e22', '#27ae60', '#2980b9', '#8e44ad', '#16a085', '#c0392b', '#d35400', '#1abc9c', '#3498db'];
   const TABS = [['all', 'すべて'], ['grouped', 'グループあり'], ['unset', '未設定'], ['changed', '変更あり']];
 
   let data = null;           // { fingerprint, rows, errors, warnings }
@@ -117,7 +124,7 @@
   // ---- 表示用 ----
   function who(cid) { const r = byCid.get(cid); return r ? r.name + '（' + cid + '）' : cid; }
   function refLabel(ref) {
-    let m = ref.match(FID_RE); if (m) return String(Number(m[1]));
+    let m = ref.match(FID_RE); if (m) return String(parseInt(m[1], 10));
     m = ref.match(NEW_RE); if (m) return '新' + m[1];
     return '?';
   }
@@ -127,7 +134,7 @@
     b.title = NEW_RE.test(ref) ? '未保存の新しい組' : (FID_RE.test(ref) ? ref : 'family_id の表記ゆれ: 「' + ref + '」');
     if (NEW_RE.test(ref)) b.classList.add('new');
     else if (!FID_RE.test(ref)) b.classList.add('bad');
-    else b.style.background = 'hsl(' + ((Number(ref.slice(1)) * 137.508) % 360).toFixed(0) + ',55%,45%)';
+    else b.style.background = COLORS[(parseInt(ref.slice(1), 10) - 1) % COLORS.length];
     return b;
   }
   function membersOf(ref) { return ref ? data.rows.filter(r => cur.get(r.cid) === ref).map(r => r.cid) : []; }
@@ -135,12 +142,12 @@
 
   // ---- 並び順: 組（番号順）→ 生年月日 → child_id、未設定はクラス順 → child_id ----
   function cmpCid(a, b) {
-    if (/^\d+$/.test(a) && /^\d+$/.test(b)) return Number(a) - Number(b);
+    if (/^\d+$/.test(a) && /^\d+$/.test(b)) return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
     return a.localeCompare(b, 'ja', { numeric: true });
   }
   function refOrder(ref) {
-    let m = ref.match(FID_RE); if (m) return [0, Number(m[1]), ''];
-    m = ref.match(NEW_RE); if (m) return [1, Number(m[1]), ''];
+    let m = ref.match(FID_RE); if (m) return [0, parseInt(m[1], 10), ''];
+    m = ref.match(NEW_RE); if (m) return [1, parseInt(m[1], 10), ''];
     return [2, 0, ref];
   }
   function sortRows(rows) {
@@ -285,15 +292,17 @@
     if (sel.length < 2) return;
     const refs = [...new Set(sel.map(c => cur.get(c)).filter(Boolean))];
     const existing = refs.filter(f => FID_RE.test(f)).sort();
-    const news = refs.filter(f => NEW_RE.test(f)).sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)));
+    const news = refs.filter(f => NEW_RE.test(f)).sort((a, b) => parseInt(a.slice(4), 10) - parseInt(b.slice(4), 10));
     const bad = refs.filter(f => !FID_RE.test(f) && !NEW_RE.test(f));
     if (bad.length) { renderMessages({ cls: 'errors', text: 'family_id の表記ゆれ（' + bad.join('、') + '）がある園児を含んでいます。先に園児マスターで直してください。' }); return; }
     const target = existing[0] || news[0] || ('NEW_' + (newSeq + 1));
     if (refs.length >= 2) {
       const lines = refs.map(f => '・' + refName(f) + ': ' + membersOf(f).map(who).join('、'));
-      if (!await ask('別々の組をまとめます。\n\n' + lines.join('\n') + '\n\n残す番号: ' + refName(target) + '\nよろしいですか？', 'まとめる')) return;
+      if (!await ask('別々の組を、それぞれの全員ごとまとめます。\n\n' + lines.join('\n') + '\n\n残す番号: ' + refName(target) + '\nよろしいですか？', 'まとめる')) return;
     }
     const next = new Map(cur);
+    // 2つ以上の組を含むときは、それぞれの組の全員（隠れている卒園児も含む）をまとめる
+    if (refs.length >= 2) data.rows.forEach(r => { if (refs.indexOf(cur.get(r.cid)) !== -1) next.set(r.cid, target); });
     sel.forEach(c => next.set(c, target));
     const resultSize = data.rows.filter(r => next.get(r.cid) === target).length;
     const singles = leftovers(next).filter(s => s.ref !== target && refs.indexOf(s.ref) !== -1);

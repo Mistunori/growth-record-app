@@ -140,7 +140,7 @@ const FAMILY_NEW_REF_PATTERN = /^NEW_\d{1,4}$/;
 
 function openFamilyManagerDialog() {
   requireAdmin_();
-  const html = HtmlService.createTemplateFromFile('family-manager').evaluate().setWidth(720).setHeight(640);
+  const html = HtmlService.createTemplateFromFile('family-manager').evaluate().setWidth(700).setHeight(640);
   SpreadsheetApp.getUi().showModalDialog(html, '兄弟グループ管理');
 }
 
@@ -214,7 +214,7 @@ function saveFamilyManagerChanges(payload) {
 
     // 新しい組に family_id を1回ずつ発行（FAMILY_ID_SEQ を使い、欠番は再利用しない）
     const issued = new Map();
-    [...newCount.keys()].sort((a, b) => Number(a.slice(4)) - Number(b.slice(4))).forEach(f => issued.set(f, nextFamilyId_(m.rows)));
+    [...newCount.keys()].sort((a, b) => parseInt(a.slice(4), 10) - parseInt(b.slice(4), 10)).forEach(f => issued.set(f, nextFamilyId_(m.rows)));
     const finalRows = m.rows.map(r => {
       const f = finalRef(r);
       return Object.assign({}, r, { familyRaw: issued.has(f) ? issued.get(f) : f });
