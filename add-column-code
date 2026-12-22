@@ -17,6 +17,7 @@ function onOpen() {
 
   ui.createMenu('★年度更新管理')
     .addItem('各クラスに翌年度の列を追加', 'addNewFiscalYearColumns')
+    .addItem('クラス替え・進級', 'openClassChangeDialog')
     .addToUi();
 
   ui.createMenu('★整列')

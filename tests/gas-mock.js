@@ -4,14 +4,15 @@ const path = require('path');
 const crypto = require('crypto');
 
 const ROOT = path.join(__dirname, '..');
-const FILES = ['main-code', 'add-column-code', 'family-code', 'enroll-code', 'graduate-delete-code', 'measure-check-code'];
+const FILES = ['main-code', 'add-column-code', 'family-code', 'enroll-code', 'graduate-delete-code', 'measure-check-code', 'class-change-code'];
 const SRC = FILES.map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
 
 function makeSheet(name, grid, log) {
   const protections = [];
   const formats = [];
+  const notes = {}; // '行,列' → メモ
   const sh = {
-    grid, protections, formats, hidden: false,
+    grid, protections, formats, notes, hidden: false,
     getName: () => name,
     getLastRow: () => { for (let i = grid.length - 1; i >= 0; i--) if ((grid[i] || []).some(v => v !== '' && v != null)) return i + 1; return 0; },
     getLastColumn: () => Math.max(0, ...grid.map(r => { let n = 0; (r || []).forEach((v, j) => { if (v !== '' && v != null) n = j + 1; }); return n; })),
@@ -40,6 +41,8 @@ function makeSheet(name, grid, log) {
         getValues: () => { const o = []; for (let i = 0; i < nr; i++) { const row = []; for (let j = 0; j < nc; j++) row.push(((grid[r - 1 + i] || [])[c - 1 + j]) ?? ''); o.push(row); } return o; },
         setValues: v => { v.forEach((row, i) => row.forEach((x, j) => { grid[r - 1 + i] = grid[r - 1 + i] || []; grid[r - 1 + i][c - 1 + j] = x; log.push([name, r + i, c + j, x]); })); return range; },
         setValue: x => { grid[r - 1] = grid[r - 1] || []; grid[r - 1][c - 1] = x; log.push([name, r, c, x]); },
+        getNotes: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => notes[(r + i) + ',' + (c + j)] || '')),
+        setNote: t => { notes[r + ',' + c] = t; },
         setNumberFormat: f => { formats.push([r, c, nr, nc, f]); }, copyTo() {},
         createTextFinder: q => ({ matchEntireCell() { return this; }, findNext() {
           for (let i = 0; i < nr; i++) if (String((grid[r - 1 + i] || [])[c - 1] ?? '') === q) return { getRow: () => r + i };
