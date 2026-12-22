@@ -177,6 +177,9 @@ for (const e of [world(), world({ omitLog: true })]) {
   const menu = SRC.slice(at, SRC.indexOf('.addToUi()', at));
   assert.match(menu, /addItem\('卒園児の成長記録を印刷（A4）', 'openGraduatePrintDialog'\)/);
   assert.match(menu, /'openGraduateDeleteDialog'/);
+  // 「成長記録」メニューは「📋 管理」と重複していたので外した。同じ機能は「📋 管理」に残っている
+  assert(!/createMenu\('成長記録'\)/.test(SRC));
+  assert.match(SRC, /createMenu\('📋 管理'\)\s*\.addItem\('トークン・URL発行', 'ensureTokensAndUrls'\)\s*\.addItem\('縦持ちログ更新', 'rebuildLogFromInput'\)/);
 
   const html = fs.readFileSync(path.join(__dirname, '..', 'graduate-print-dialog.html'), 'utf8');
   assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|<\?/.test(html));
