@@ -38,6 +38,7 @@ function makeWorld(enrollRows, opts = {}) {
       '入力_月次_ベリー': [['ベリー'], inputHeader, ['5', '佐藤 三', 'ベリー', '', '']],
       '入力_月次_ラベンダー': [['ラベンダー'], inputHeader],
       '入力_月次_ラズベリー': [['ラズベリー'], inputHeader, ['9', 'x', 'ラズベリー', '', '']],
+      ...(opts.allClassSheets ? Object.fromEntries(['ポピー', 'ミント', 'ミモザ', 'オリーブ'].map(c => ['入力_月次_' + c, [[c], inputHeader]])) : {}),
       '入力_月次_ばら': opts.baraBroken ? [['ばら'], ['id', 'name']] : [['ばら'], inputHeader, ['1', '山田 太郎', 'ばら', '', '']],
       '新入園_登録': [ENROLL_H, ...enrollRows],
     },
@@ -48,9 +49,9 @@ const grid = (e, n) => e.sheets[n].grid;
 // ---- 正常系 ----
 {
   const e = makeWorld([
-    er('山田 三子', '2024-06-01', 'ベリー', FY, '', '1'),          // 2024年度生まれ → ベリー、F0001 に入る（3人）
-    er('鈴木 七海', '2025-05-05', 'ラベンダー', FY + 1, '', '6'),   // 2025年度生まれ → ラベンダー、6 と新しい組
-    er('伊藤 四郎', '2023-01-01', 'ばら', FY, '入力_月次_ばら'),     // 対象外の年 → 手動指定
+    er('山田 三子', '2024-06-01', 'ベリー', FY, '', '1'),          // クラス ベリー → 入力_月次_ベリー、F0001 に入る（3人）
+    er('鈴木 七海', '2025-05-05', 'ラベンダー', FY + 1, '', '6'),   // クラス ラベンダー → 入力_月次_ラベンダー、6 と新しい組
+    er('伊藤 四郎', '2023-01-01', 'ばら', FY, '入力_月次_ばら'),     // 対応表に無いクラス → 手動指定
   ]);
   const p = e.previewEnrollment();
   assert.deepStrictEqual(p.errors, []);
@@ -109,7 +110,7 @@ const grid = (e, n) => e.sheets[n].grid;
   const e = makeWorld([
     er('A', '2024-06-01', 'ベリー', ''),                                  // 入園年度なし
     er('B', '2024-06-01', 'ベリー', FY - 1),                              // 前年度
-    er('C', '2023-06-01', 'ばら', FY),                                    // 自動振り分け対象外・指定なし
+    er('C', '2023-06-01', 'ばら', FY),                                    // 対応表に無いクラス・指定なし
     er('D', '2024-06-01', 'ベリー', FY, '入力_月次_ない'),                 // 存在しない入力シート
     er('山田 太郎', '2020-05-01', 'ばら', FY, '入力_月次_ばら'),            // 重複登録
     er('E', '2024-06-01', 'ベリー', FY, '', '3'),                         // F0002 が4人に
@@ -121,7 +122,7 @@ const grid = (e, n) => e.sheets[n].grid;
   ]);
   const p = e.previewEnrollment();
   const msg = p.errors.join('\n');
-  [/2行目（A）: 入園年度を西暦4桁/, /3行目（B）: 入園年度 \d{4} は今年度/, /4行目（C）: 生年月日 2023-06-01 は自動振り分けの対象外/,
+  [/2行目（A）: 入園年度を西暦4桁/, /3行目（B）: 入園年度 \d{4} は今年度/, /4行目（C）: クラス「ばら」は自動振り分けの対応表にありません。「入力シート」列で指定してください/,
     /5行目（D）: 入力シート「入力_月次_ない」/, /6行目（山田 太郎）: 同じ氏名・生年月日の園児がすでに/, /7行目（E）: 兄弟が 4 人/,
     /8行目（F）: family_id「f1」の表記ゆれ（「F0001」/, /9行目（G）: family_id F0099 は園児マスターにありません/,
     /10行目（H）: 兄弟の child_id 404/, /11行目（I）: family_id F0002 と、兄弟 1 の family_id F0001 が違います/, /12行目（J）: 生年月日を読み取れません/,
@@ -130,12 +131,41 @@ const grid = (e, n) => e.sheets[n].grid;
   assert.strictEqual(p.summary, '');
   assert.throws(() => e.applyEnrollment(p.fingerprint), /エラーがあるため登録しませんでした/);
 }
-// 2024年度生まれでも、ラズベリーには自動で入れない（ベリー）。境界日の確認
+// ---- 振り分け（クラス名ベース） ----
 {
-  const e = makeWorld([er('境界1', '2024-04-01', 'x', FY, '入力_月次_ばら'), er('境界2', '2024-04-02', 'x', FY), er('境界3', '2025-04-01', 'x', FY), er('境界4', '2025-04-02', 'x', FY), er('境界5', '2026-04-01', 'x', FY), er('境界6', '2026-04-02', 'x', FY)]);
+  const classes = ['ラベンダー', 'ラズベリー', 'ベリー', 'ポピー', 'ミント', 'ミモザ', 'オリーブ'];
+  const e = makeWorld(classes.map((c, i) => er('子' + i, `2022-0${i + 1}-01`, c, FY)), { allClassSheets: true });
   const p = e.previewEnrollment();
-  assert.deepStrictEqual(p.items.map(i => i.sheet), ['入力_月次_ばら', '入力_月次_ベリー', '入力_月次_ベリー', '入力_月次_ラベンダー', '入力_月次_ラベンダー', '']);
-  assert.match(p.errors.join(), /境界6.*自動振り分けの対象外/);
+  assert.deepStrictEqual(p.errors, []);
+  assert.deepStrictEqual(p.items.map(i => i.sheet), classes.map(c => '入力_月次_' + c), '7クラスすべて自動振り分け（ラズベリーを含む）');
+  e.applyEnrollment(p.fingerprint);
+  assert.deepStrictEqual(grid(e, '入力_月次_ラズベリー').at(-1).slice(0, 3), ['22', '子1', 'ラズベリー']);
+}
+{
+  const e = makeWorld([
+    er('手動優先', '2022-01-01', 'ベリー', FY, '入力_月次_ラベンダー'),   // 対応表よりも手動指定を優先
+    er('表に無い・手動', '2022-01-02', 'ばら', FY, '入力_月次_ばら'),     // 対応表に無いクラスでも手動指定なら OK
+    er('表に無い・空欄', '2022-01-03', 'さくら', FY),                    // エラー
+    er('シートが無い', '2022-01-04', 'ポピー', FY),                      // 入力_月次_ポピー が無い → エラー
+    er('toString', '2022-01-05', 'toString', FY),                       // Object.prototype のキーを通さない
+    er('constructor', '2022-01-06', 'constructor', FY),
+    er('クラス空欄', '2022-01-07', '', FY),                               // 「クラスが空です」だけ
+  ]);
+  const p = e.previewEnrollment();
+  assert.deepStrictEqual(p.items.slice(0, 2).map(i => i.sheet), ['入力_月次_ラベンダー', '入力_月次_ばら']);
+  const msg = p.errors.join('\n');
+  assert.match(msg, /（表に無い・空欄）: クラス「さくら」は自動振り分けの対応表にありません/);
+  assert.match(msg, /（シートが無い）: 振り分け先「入力_月次_ポピー」が対象の入力シートにありません/);
+  assert.match(msg, /（toString）: クラス「toString」は自動振り分けの対応表にありません/);
+  assert.match(msg, /（constructor）: クラス「constructor」は自動振り分けの対応表にありません/);
+  const blank = p.errors.filter(x => x.includes('（クラス空欄）'));
+  assert.deepStrictEqual(blank.map(x => x.replace(/^.*）: /, '')), ['クラスが空です'], 'クラス空欄でエラーを重ねない');
+  assert(!/手動優先|表に無い・手動/.test(msg));
+}
+{
+  // INPUT_SHEETS で対象から外れたシートには振り分けない
+  const e = makeWorld([er('A', '2022-01-01', 'ベリー', FY)], { props: { INPUT_SHEETS: '入力_月次_ラベンダー,入力_月次_ばら' } });
+  assert.match(e.previewEnrollment().errors.join(), /振り分け先「入力_月次_ベリー」が対象の入力シートにありません/);
 }
 
 // ---- child_id の手入力と自動採番 ----
@@ -274,7 +304,7 @@ for (const url of [undefined, 'https://script.google.com/macros/s/x/dev']) {
 {
   const e = makeWorld([er('A', '2024-06-01', 'ベリー', FY)]);
   const p = e.previewEnrollment();
-  grid(e, '新入園_登録')[1][4] = 'もも';
+  grid(e, '新入園_登録')[1][4] = 'ラベンダー';
   assert.throws(() => e.applyEnrollment(p.fingerprint), /変更されました/);
 }
 
