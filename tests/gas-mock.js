@@ -4,7 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const ROOT = path.join(__dirname, '..');
-const FILES = ['main-code', 'add-column-code', 'family-code'];
+const FILES = ['main-code', 'add-column-code', 'family-code', 'enroll-code'];
 const SRC = FILES.map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
 
 function makeSheet(name, grid, log) {
@@ -17,6 +17,9 @@ function makeSheet(name, grid, log) {
     getLastColumn: () => Math.max(0, ...grid.map(r => { let n = 0; (r || []).forEach((v, j) => { if (v !== '' && v != null) n = j + 1; }); return n; })),
     getMaxColumns: () => Math.max(26, ...grid.map(r => (r || []).length)),
     insertColumnsAfter() {},
+    insertRowsAfter() {},
+    getMaxRows: () => Math.max(1000, grid.length),
+    setFrozenRows() {},
     hideSheet() { sh.hidden = true; },
     clearContents() { grid.length = 0; log.push([name, 'clearContents']); },
     getDataRange() { return sh.getRange(1, 1, Math.max(1, sh.getLastRow()), Math.max(1, sh.getLastColumn())); },

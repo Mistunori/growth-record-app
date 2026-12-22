@@ -1,0 +1,457 @@
+/**
+ * enroll-code.gs
+ * 新入園登録（新入園_登録 シート → 確認画面 → 園児マスター・入力シート・所属_年度へ登録）
+ *
+ * - 公開関数（末尾 _ なし）はすべて冒頭で requireAdmin_() を通す。確認画面には token を送らない。
+ * - WEBAPP_URL が未設定・形式不正なら、確認画面も保存も中止する。
+ * - 園児マスターへの書き込みはヘッダー名で列を特定し、1セルずつ書く。
+ *   QRコード（M列・配列数式）と AutoCrat 列（O〜R）には書き込まない。
+ * - 1行ごとに「処理中」→（各シートへ登録）→「登録済」と書き戻して flush する。
+ *   途中で止まっても、同じ操作をもう一度実行すると「処理中」の行は記録済みの child_id で続きから再開し、二重登録しない。
+ * - 振り分け（クラス名ベース）: 「入力シート」列に指定があればそれを優先する。
+ *   空欄なら「クラス」列の値を ENROLL_CLASS_SHEETS（学年名 → 入力シート名）で引いて振り分ける。
+ *   クラス名そのものが表に無ければ、末尾の半角数字だけを除いた学年名で引く（ポピー1 → ポピー）。
+ *   それでも無ければエラー（全角数字の「ポピー１」や「ポピー組」は弾く）。振り分け先が対象の入力シートに無ければエラー。
+ *   園児マスター・入力シートC列・所属_年度には、数字を外さない元のクラス名（ポピー1）を書く。
+ *   運用: タブ名＝その年度の実際の学年名（持ち上がりはタブ名の変更、混合のラズベリーだけ行を移動）。
+ * - 兄弟は扱わない。登録後に「👪 兄弟管理 → 兄弟グループ管理」で組む（園児マスターの family_id は空のまま追加する）。
+ */
+
+/************ 設定（新年度のクラス分け・シート追加・タブ名変更のときはここだけ直す） ************/
+/**
+ * 学年名 → 入力シート名の自動振り分け表。「クラス」列の値そのもの、または末尾の半角数字を除いた学年名で引く
+ * （ラベンダー → ラベンダー、ポピー1 → ポピー）。
+ * 学年名やタブ名が変わったときは、この表（と実際のタブ名）だけ直せばよい。
+ * ここで引けないクラスは「入力シート」列での手動指定が必須（空ならエラー）。
+ */
+const ENROLL_CLASS_SHEETS = {
+  'ラベンダー': '入力_月次_ラベンダー',
+  'ラズベリー': '入力_月次_ラズベリー',
+  'ベリー': '入力_月次_ベリー',
+  'ポピー': '入力_月次_ポピー',
+  'ミント': '入力_月次_ミント',
+  'ミモザ': '入力_月次_ミモザ',
+  'オリーブ': '入力_月次_オリーブ',
+};
+const SHEET_ENROLL = '新入園_登録';
+// 見出しは空白の有無を区別せずに照合する（「登録した child_id」と「登録したchild_id」は同じ扱い）。これ以外の列があっても無視する
+const ENROLL_HEADERS = ['child_id', '氏名', '生年月日', '性別', 'クラス', '入園年度', '入力シート', '結果', '登録した child_id', '登録日時'];
+const ENROLL_DONE = '登録済';
+const ENROLL_IN_PROGRESS = '処理中';
+
+/************ メニュー ************/
+/** 新入園_登録 シートが無ければ見出しつきで作る（あれば何もしない） */
+function setupEnrollmentSheet() {
+  requireAdmin_();
+  const created = withDocumentLock_(() => {
+    const ss = getSS_();
+    if (ss.getSheetByName(SHEET_ENROLL)) return false;
+    const sh = ss.insertSheet(SHEET_ENROLL);
+    sh.getRange(1, 1, 1, ENROLL_HEADERS.length).setValues([ENROLL_HEADERS]);
+    sh.getRange(2, 1, 999, ENROLL_HEADERS.length).setNumberFormat('@');  // child_id の先頭ゼロや日付の自動変換を防ぐ
+    sh.setFrozenRows(1);
+    return true;
+  });
+  SpreadsheetApp.getUi().alert(created
+    ? `「${SHEET_ENROLL}」シートを作りました。1人1行で、氏名・生年月日・性別・クラス・入園年度（西暦4桁）を入れてください。\n` +
+      `child_id は任意です（空欄なら自動採番）。兄弟は登録後に「👪 兄弟管理 → 兄弟グループ管理」で組んでください。`
+    : `「${SHEET_ENROLL}」シートはすでにあります。`);
+}
+
+function openEnrollDialog() {
+  requireAdmin_();
+  const checked = getValidWebappUrl_();
+  if (checked.error) { SpreadsheetApp.getUi().alert(checked.error); return; }
+  openAdminDialog_('enroll', '新入園登録の確認');
+}
+
+/************ 読み取り ************/
+function readEnrollRows_() {
+  const sh = getSS_().getSheetByName(SHEET_ENROLL);
+  if (!sh) throw new Error(`「${SHEET_ENROLL}」シートがありません。メニューの「登録シートを準備」から作ってください。`);
+  const values = sh.getDataRange().getValues();
+  const squash = x => String(x == null ? '' : x).replace(/\s+/g, '');
+  const header = values[0].map(squash);
+  const idx = {};
+  ENROLL_HEADERS.forEach(h => {
+    const i = header.indexOf(squash(h));
+    if (i === -1) throw new Error(`「${SHEET_ENROLL}」に「${h}」列がありません`);
+    idx[h] = i;
+  });
+  const rows = [];
+  for (let i = 1; i < values.length; i++) {
+    const v = values[i];
+    const get = h => v[idx[h]];
+    const str = h => String(get(h) == null ? '' : get(h)).trim();
+    if (!str('氏名')) continue;
+    rows.push({
+      rowNum: i + 1,
+      name: str('氏名'),
+      birthdayRaw: get('生年月日'),
+      birthday: parseDateCell_(get('生年月日')),
+      gender: str('性別'),
+      cls: str('クラス'),
+      fyRaw: str('入園年度'),
+      sheet: str('入力シート'),
+      manualCid: get('child_id'),
+      result: str('結果'),
+      recordedCid: str('登録した child_id'),
+    });
+  }
+  return { sh, idx, rows };
+}
+
+/** 生年月日セルを 'yyyy-MM-dd' にする。読めなければ '' */
+function parseDateCell_(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, getSS_().getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+  const s = String(v == null ? '' : v).trim()
+    .replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  const m = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})$/);
+  if (!m) return '';
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  const dt = new Date(y, mo - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return '';
+  return `${m[1]}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+/**
+ * 手入力の child_id を確認する（normalizeId_ を通す前の生の値で判定）。
+ * 半角数字だけを受け付け、全角数字・空白（前後・途中）・記号・英字はエラー。空欄は { blank: true }。
+ */
+function checkManualChildId_(raw) {
+  if (raw === '' || raw == null) return { blank: true };
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw >= 0 ? { ok: true, value: String(raw) } : { ok: false };
+  }
+  const s = String(raw);
+  return /^[0-9]+$/.test(s) ? { ok: true, value: s } : { ok: false };
+}
+
+/** 園児マスター全行（卒園・退園を含む）・所属_年度の child_id（normalizeId_ 済み）。入力シートは別に見る */
+function readBelongsChildIds_() {
+  const set = new Set();
+  const bsh = getSS_().getSheetByName(SHEET_BELONGS);
+  if (!bsh || bsh.getLastRow() < 2) return set;
+  const v = bsh.getDataRange().getValues();
+  const ci = v[0].map(h => String(h).trim()).indexOf('child_id');
+  if (ci === -1) return set;
+  for (let i = 1; i < v.length; i++) {
+    const raw = String(v[i][ci] == null ? '' : v[i][ci]).trim();
+    if (raw) set.add(normalizeId_(raw));
+  }
+  return set;
+}
+
+function maxNumeric_(ids) {
+  let max = 0;
+  ids.forEach(c => { if (/^\d+$/.test(c)) max = Math.max(max, Number(c)); });
+  return max;
+}
+
+/************ 登録計画（書き込みはしない） ************/
+/**
+ * クラス名から振り分け先の入力シート名を引く。見つからなければ null。
+ * 1. クラス名そのもの 2. 末尾の半角数字だけを除いた学年名（ポピー1 → ポピー）。全角数字や「組」などは除かない。
+ */
+function enrollSheetForClass_(cls) {
+  const has = k => Object.prototype.hasOwnProperty.call(ENROLL_CLASS_SHEETS, k);
+  if (has(cls)) return ENROLL_CLASS_SHEETS[cls];
+  const base = cls.replace(/[0-9]+$/, '');
+  if (base !== cls && base !== '' && has(base)) return ENROLL_CLASS_SHEETS[base];
+  return null;
+}
+
+/**
+ * 新入園_登録 の未処理行を検証し、採番・振り分けを決める。
+ * 返す plan.items は1行ずつ: { rowNum, resume, cid, manual, name, birthday, birthdayRaw, gender, cls, fy, sheet }
+ */
+function planEnrollment_() {
+  const errors = [];
+  const warnings = [];
+  const m = readMasterRows_();
+  const E = readEnrollRows_();
+  const inputSheetNames = getInputSheets_().map(s => s.getName());
+  const fyNow = currentFiscalYear_();
+
+  // child_id: 既存（園児マスター全行・所属_年度・入力シート）と、同じバッチ内の手入力・記録済みの ID
+  const masterIds = new Set(m.rows.map(r => r.cid));
+  const belongsIds = readBelongsChildIds_();
+  const inputIdWhere = new Map();
+  const inputScan = scanInputSheets_(getInputSheets_());
+  inputScan.errors.forEach(e => errors.push('入力シート: ' + e));
+  inputScan.rows.forEach(r => { if (!inputIdWhere.has(r.cid)) inputIdWhere.set(r.cid, `${r.sheet} ${r.rowNum}行目`); });
+  const batchManual = [];
+  E.rows.forEach(r => {
+    if (r.result === ENROLL_DONE) return;
+    const c = checkManualChildId_(r.manualCid);
+    if (c.ok) batchManual.push(normalizeId_(c.value));
+    if (r.recordedCid) batchManual.push(normalizeId_(r.recordedCid));
+  });
+  // 自動採番は「既存データ（園児マスター全行・所属_年度・入力シート）＋同じバッチ内の手入力 ID」の最大値＋1 から
+  // （退園者の番号も再利用しない。入力シートにだけ残った ID とも衝突させない）
+  let nextCid = maxNumeric_([...masterIds, ...belongsIds, ...inputIdWhere.keys(), ...batchManual]);
+  const batchIds = new Map(); // normalizeId_ → 行番号
+
+  const nameKey = (name, bd) => normalizeName_(name) + '|' + bd;
+  const existingKeys = new Map(m.rows.map(r => [nameKey(r.name, r.birthday), r.cid]));
+  const pendingKeys = new Map();
+  const knownClasses = new Set(m.rows.map(r => r.cls).filter(Boolean));
+  const items = [];
+
+  E.rows.forEach(r => {
+    if (r.result === ENROLL_DONE) return;
+    const where = `${SHEET_ENROLL} ${r.rowNum}行目（${r.name}）`;
+    const resume = r.result.startsWith(ENROLL_IN_PROGRESS) && !!r.recordedCid;
+    const errs = [];
+
+    // child_id（手入力があれば採用、空欄なら自動採番）
+    let cid = null;
+    let manual = false;
+    if (resume) {
+      cid = normalizeId_(r.recordedCid);
+      manual = checkManualChildId_(r.manualCid).ok;
+    } else {
+      const c = checkManualChildId_(r.manualCid);
+      if (c.blank) {
+        cid = String(++nextCid);
+      } else if (!c.ok) {
+        errs.push(`${where}: child_id「${r.manualCid}」は半角数字だけで入れてください（全角・空白・記号・英字は使えません）`);
+      } else {
+        manual = true;
+        cid = normalizeId_(c.value);
+        if (masterIds.has(cid)) errs.push(`${where}: child_id ${c.value} は園児マスターにすでにあります（卒園・退園を含む）`);
+        else if (belongsIds.has(cid)) errs.push(`${where}: child_id ${c.value} は所属_年度にすでにあります`);
+        if (inputIdWhere.has(cid)) errs.push(`${where}: child_id ${c.value} は入力シートにすでにあります（${inputIdWhere.get(cid)}）`);
+      }
+    }
+    if (cid) {
+      if (batchIds.has(cid)) errs.push(`${where}: child_id ${cid} が ${SHEET_ENROLL} ${batchIds.get(cid)}行目と重複しています`);
+      else batchIds.set(cid, r.rowNum);
+    }
+
+    if (!r.birthday) errs.push(`${where}: 生年月日を読み取れません`);
+    if (r.gender && r.gender !== '男' && r.gender !== '女') errs.push(`${where}: 性別は「男」か「女」で入れてください`);
+    if (!r.gender) warnings.push(`${where}: 性別が空です（成長曲線が表示されません）`);
+    if (!r.cls) errs.push(`${where}: クラスが空です`);
+
+    let fy = null;
+    if (!/^\d{4}$/.test(r.fyRaw)) errs.push(`${where}: 入園年度を西暦4桁で入れてください`);
+    else {
+      fy = Number(r.fyRaw);
+      if (fy !== fyNow && fy !== fyNow + 1) errs.push(`${where}: 入園年度 ${fy} は今年度（${fyNow}）か来年度（${fyNow + 1}）ではありません`);
+    }
+
+    // 振り分け
+    let sheet = '';
+    if (r.sheet) {
+      if (inputSheetNames.indexOf(r.sheet) === -1) errs.push(`${where}: 入力シート「${r.sheet}」は対象の入力シートにありません`);
+      else sheet = r.sheet;
+    } else if (r.cls) {  // クラスが空のときは「クラスが空です」だけを出す（エラーを重ねない）
+      const target = enrollSheetForClass_(r.cls);
+      if (!target) {
+        errs.push(`${where}: クラス「${r.cls}」は自動振り分けの対応表にありません（組番号は半角数字で、例: ポピー1）。「入力シート」列で指定してください`);
+      } else if (inputSheetNames.indexOf(target) === -1) {
+        errs.push(`${where}: 振り分け先「${target}」が対象の入力シートにありません`);
+      } else {
+        sheet = target;
+      }
+    }
+    // 打ち間違い対策: 園児マスターに一度も出てこないクラス名は注意に出す（止めない）
+    if (r.cls && !knownClasses.has(r.cls)) warnings.push(`${where}: クラス「${r.cls}」は園児マスターにまだ無いクラス名です。打ち間違いでないか確認してください`);
+
+    // 重複登録
+    const key = nameKey(r.name, r.birthday);
+    const existing = existingKeys.get(key);
+    if (r.birthday && existing && !(resume && existing === normalizeId_(r.recordedCid))) {
+      errs.push(`${where}: 同じ氏名・生年月日の園児がすでに園児マスターにいます（child_id ${existing}）`);
+    }
+    if (r.birthday && pendingKeys.has(key)) errs.push(`${where}: ${pendingKeys.get(key)}行目と同じ氏名・生年月日です`);
+    pendingKeys.set(key, r.rowNum);
+
+    errors.push(...errs);
+    items.push({ rowNum: r.rowNum, resume, cid: cid || '', manual, name: r.name, birthday: r.birthday, birthdayRaw: r.birthdayRaw, gender: r.gender, cls: r.cls, fy, sheet });
+  });
+
+  const fingerprint = sha256Hex_({
+    kind: 'enroll',
+    master: m.rows.map(r => [r.cid, r.token, r.name, r.birthday, r.cls]),
+    enroll: E.rows.map(r => [r.rowNum, String(r.manualCid), r.name, r.birthday, r.gender, r.cls, r.fyRaw, r.sheet, r.result, r.recordedCid]),
+    items: items.map(it => [it.rowNum, it.cid, it.sheet]),
+  });
+  return { errors, warnings, items, fingerprint };
+}
+
+function previewEnrollment() {
+  requireAdmin_();
+  const checked = getValidWebappUrl_();
+  if (checked.error) return { errors: [checked.error], warnings: [], canApply: false, summary: '', items: [] };
+  const p = planEnrollment_();
+  return {
+    errors: p.errors,
+    warnings: p.warnings,
+    fingerprint: p.fingerprint,
+    canApply: p.errors.length === 0 && p.items.length > 0,
+    summary: p.errors.length ? '' : (p.items.length === 0 ? '登録する行はありません（すべて登録済みです）。' : `${p.items.length} 名を登録します。`),
+    items: p.items.map(it => ({
+      rowNum: it.rowNum, child_id: it.cid, idSource: it.manual ? '手入力' : '自動採番予定', name: normalizeName_(it.name), birthday: it.birthday, class: it.cls,
+      fy: it.fy, sheet: it.sheet, resume: it.resume,
+    })),
+  };
+}
+
+/************ 登録（書き込み） ************/
+function applyEnrollment(fingerprint) {
+  requireAdmin_();
+  const checked = getValidWebappUrl_();
+  if (checked.error) throw new Error(checked.error);
+  return withDocumentLock_(() => {
+    const p = planEnrollment_();
+    if (p.errors.length) throw new Error('エラーがあるため登録しませんでした。\n' + formatErrorList_(p.errors));
+    if (p.fingerprint !== fingerprint) throw new Error('確認画面を開いた後にシートが変更されました。もう一度開き直してください。');
+
+    const E = readEnrollRows_();
+    const setResult = (rowNum, result, cid) => {
+      E.sh.getRange(rowNum, E.idx['結果'] + 1).setValue(result);
+      if (cid != null) {
+        const c = E.sh.getRange(rowNum, E.idx['登録した child_id'] + 1);
+        c.setNumberFormat('@');
+        c.setValue(String(cid));
+      }
+    };
+
+    let done = 0;
+    for (const it of p.items) {
+      // 1. 先に child_id を記録して flush（途中で止まっても再実行で同じ child_id から再開する）
+      if (!it.resume) setResult(it.rowNum, ENROLL_IN_PROGRESS, it.cid);
+      SpreadsheetApp.flush();
+      try {
+        ensureMasterRow_(it, checked.url);
+        ensureInputSheetRow_(it);
+        ensureBelongsRow_(it);
+        E.sh.getRange(it.rowNum, E.idx['登録日時'] + 1).setValue(new Date());
+        setResult(it.rowNum, ENROLL_DONE, null);
+        SpreadsheetApp.flush();
+        done++;
+      } catch (e) {
+        setResult(it.rowNum, `${ENROLL_IN_PROGRESS}（エラー: ${e.message}）`, null);
+        SpreadsheetApp.flush();
+        throw new Error(`${SHEET_ENROLL} ${it.rowNum}行目の登録中に止まりました（${done} 名は登録済み）。原因を直してから、もう一度確認画面を開くと続きから再開します。\n${e.message}`);
+      }
+    }
+    const sheets = [...new Set(p.items.map(it => it.sheet))];
+    return { message: `${done} 名を登録しました。AutoCrat はこれまでどおり手動で実行してください。\n兄弟がいる場合は「👪 兄弟管理 → 兄弟グループ管理」で組んでください。` + masterFilterNotice_() + inputFilterNotice_(sheets) };
+  });
+}
+
+/** 園児マスターにフィルタがあり、その範囲より下に行が増えた場合の案内（フィルタ自体は変更しない） */
+function masterFilterNotice_() {
+  const sh = getSS_().getSheetByName(SHEET_MASTER);
+  const f = sh.getFilter ? sh.getFilter() : null;
+  if (!f) return '';
+  const last = f.getRange().getLastRow();
+  const m = readMasterRows_();
+  const maxRow = m.rows.length ? Math.max(...m.rows.map(r => r.rowNum)) : 1;
+  return maxRow > last
+    ? `\n\n注意: 園児マスターのフィルタ範囲（${last}行目まで）の外に行が追加されました。フィルタの範囲を ${maxRow}行目まで広げてください（データ > フィルタを削除 のあと、範囲を選び直して フィルタを作成）。`
+    : '';
+}
+
+/** 新入園児を追記した入力シートにフィルタがあり、その範囲より下に行が増えた場合の案内（フィルタ自体は変更しない） */
+function inputFilterNotice_(sheetNames) {
+  const notes = [];
+  sheetNames.forEach(name => {
+    const sh = getSS_().getSheetByName(name);
+    const f = sh && sh.getFilter ? sh.getFilter() : null;
+    if (!f) return;
+    const last = f.getRange().getLastRow();
+    const values = sh.getDataRange().getValues();
+    const headerRowIndex = findHeaderRowIndex_(values);
+    if (headerRowIndex < 0) return;
+    const firstDataRow = headerRowIndex + 2;
+    const maxRow = sh.getLastRow() >= firstDataRow ? getActualLastRow_(sh, firstDataRow) : 0;
+    if (maxRow > last) notes.push(`「${name}」のフィルタ範囲（${last}行目まで）の外に行が追加されました。フィルタの範囲を ${maxRow}行目まで広げてください。`);
+  });
+  return notes.length ? '\n\n注意: ' + notes.join('\n') + '（データ > フィルタを削除 のあと、範囲を選び直して フィルタを作成）' : '';
+}
+
+/** 園児マスターの1セルをヘッダー名で書く（保護対象列・QRコード列は拒否） */
+function setMasterCell_(m, rowNum, headerName, value) {
+  const i = m.header.indexOf(headerName);
+  if (i === -1) throw new Error(`園児マスターに「${headerName}」列がありません`);
+  if (isProtectedHeader_(m.header[i])) throw new Error(`「${headerName}」は書き込まない列です`);
+  if (headerName === COL_FAMILY || headerName === 'child_id') m.sh.getRange(rowNum, i + 1).setNumberFormat('@');
+  m.sh.getRange(rowNum, i + 1).setValue(value);
+}
+
+/**
+ * 園児マスターに行を用意する。child_id の行がすでにあれば空欄だけ埋める（再開時）。
+ * 追加する位置は、child_id 列で最後に値がある行の次（M列の配列数式の出力で getLastRow がずれないように）。
+ */
+function ensureMasterRow_(it, webappUrl) {
+  const m = readMasterRows_();
+  let row = m.rows.find(r => r.cid === it.cid);
+  let rowNum;
+  if (row) {
+    rowNum = row.rowNum;
+  } else {
+    const lastCidRow = m.rows.length ? Math.max(...m.rows.map(r => r.rowNum)) : 1;
+    rowNum = lastCidRow + 1;
+    const existing = m.values[rowNum - 1];
+    if (existing && existing.some((v, i) => v !== '' && v != null && !isProtectedHeader_(m.header[i]))) {
+      throw new Error(`園児マスター ${rowNum}行目が空ではないため、行を追加できません`);
+    }
+    if (rowNum > m.sh.getMaxRows()) m.sh.insertRowsAfter(m.sh.getMaxRows(), 1);
+    setMasterCell_(m, rowNum, 'child_id', String(it.cid));
+  }
+  const cellVal = h => { const i = m.header.indexOf(h); return i === -1 || !m.values[rowNum - 1] ? '' : m.values[rowNum - 1][i]; };
+  const blank = h => String(cellVal(h) == null ? '' : cellVal(h)).trim() === '';
+  if (blank('name')) setMasterCell_(m, rowNum, 'name', it.name);
+  if (m.header.indexOf('class') !== -1 && blank('class')) setMasterCell_(m, rowNum, 'class', it.cls);
+  if (m.header.indexOf('birthday') !== -1 && blank('birthday')) setMasterCell_(m, rowNum, 'birthday', it.birthdayRaw instanceof Date ? it.birthdayRaw : it.birthday);
+  if (m.header.indexOf('gender') !== -1 && blank('gender') && it.gender) setMasterCell_(m, rowNum, 'gender', it.gender);
+
+  // token・parent_url・QRコードURL（空欄だけ。既存値は上書きしない）
+  let token = String(cellVal('token') || '').trim();
+  if (!token) {
+    token = generateToken_(40, new Set(m.rows.map(r => r.token).filter(Boolean)));
+    setMasterCell_(m, rowNum, 'token', token);
+  }
+  let url = String(cellVal('parent_url') || '').trim();
+  if (!url) { url = buildParentUrl_(webappUrl, token); setMasterCell_(m, rowNum, 'parent_url', url); }
+  if (m.header.indexOf('QRコードURL') !== -1 && blank('QRコードURL')) setMasterCell_(m, rowNum, 'QRコードURL', buildQrUrl_(url));
+}
+
+/** 入力シートの末尾に child_id・氏名・クラスを追加する（その child_id がどこかの入力シートにあれば何もしない） */
+function ensureInputSheetRow_(it) {
+  const scan = scanInputSheets_(getInputSheets_());
+  if (scan.rows.some(r => r.cid === it.cid)) return;
+  const sh = getSS_().getSheetByName(it.sheet);
+  if (!sh) throw new Error(`入力シート「${it.sheet}」が見つかりません`);
+  const values = sh.getDataRange().getValues();
+  const headerRowIndex = findHeaderRowIndex_(values);
+  if (headerRowIndex < 0) throw new Error(`「${it.sheet}」に child_id の見出しがありません`);
+  const firstDataRow = headerRowIndex + 2;
+  const last = sh.getLastRow() >= firstDataRow ? getActualLastRow_(sh, firstDataRow) : firstDataRow - 1;
+  const rowNum = last + 1;
+  if (rowNum > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 1);
+  sh.getRange(rowNum, 1).setNumberFormat('@');
+  sh.getRange(rowNum, 1, 1, 3).setValues([[String(it.cid), it.name, it.cls]]);
+}
+
+/** 所属_年度に (child_id, 入園年度, クラス) を追加する（同じ child_id・年度の行があれば何もしない） */
+function ensureBelongsRow_(it) {
+  const sh = getSS_().getSheetByName(SHEET_BELONGS);
+  if (!sh) throw new Error('所属_年度シートが見つかりません');
+  const v = sh.getDataRange().getValues();
+  const h = v[0].map(x => String(x).trim());
+  const ci = mustIndex_(h, 'child_id'), fi = mustIndex_(h, 'fy'), ni = mustIndex_(h, 'class');
+  for (let i = 1; i < v.length; i++) {
+    if (normalizeId_(v[i][ci]) === it.cid && Number(v[i][fi]) === it.fy) return;
+  }
+  const rowNum = sh.getLastRow() + 1;
+  if (rowNum > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 1);
+  sh.getRange(rowNum, ci + 1).setNumberFormat('@');
+  sh.getRange(rowNum, ci + 1).setValue(String(it.cid));
+  sh.getRange(rowNum, fi + 1).setValue(it.fy);
+  sh.getRange(rowNum, ni + 1).setValue(it.cls);
+}

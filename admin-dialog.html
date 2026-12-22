@@ -28,10 +28,11 @@
   <span id="status"></span>
 </div>
 <script>
-  // 管理画面には child_id / family_id / 氏名 / クラス / 生年月日 だけが届く（token はサーバーから返さない）
+  // 管理画面には child_id / 氏名 / クラス / 生年月日 などだけが届く（token はサーバーから返さない）
   const MODE = <?!= modeJson ?>;
-  // モードごとの確認・保存関数（新入園の確認画面を Step 4 で追加する）
+  // モードごとの確認・保存関数
   const FN = {
+    enroll: { preview: 'previewEnrollment', apply: 'applyEnrollment' }
   }[MODE];
   let fingerprint = null;
 
@@ -76,6 +77,11 @@
     if (res.summary) content.appendChild(el('div', res.summary, 'summary'));
     list('エラー（保存できません）', res.errors, 'errors');
     list('注意', res.warnings, 'warnings');
+    if (MODE === 'enroll') {
+      table('登録する園児', ['行', 'child_id', 'IDの決め方', '氏名', '生年月日', 'クラス', '入園年度', '入力シート'],
+        (res.items || []).map(it => [String(it.rowNum) + (it.resume ? '（再開）' : ''), it.child_id, it.idSource, it.name, it.birthday, it.class,
+          it.fy == null ? '' : String(it.fy), it.sheet]));
+    }
     applyBtn.style.display = res.canApply ? '' : 'none';
   }
 
