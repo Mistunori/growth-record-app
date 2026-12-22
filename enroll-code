@@ -1,6 +1,7 @@
 /**
  * enroll-code.gs
- * 新入園登録（新入園_登録 シート → 確認画面 → 園児マスター・入力シート・所属_年度へ登録）
+ * 新入園登録（モーダル画面 enroll-dialog → 確認 → 園児マスター・入力シート・所属_年度へ登録）
+ * 新入園_登録 シートは登録ログ（履歴と、途中で止まったときの再開用）として使う。シートに直接入力した行も「途中で止まった登録を再開」から登録できる。
  *
  * - 公開関数（末尾 _ なし）はすべて冒頭で requireAdmin_() を通す。確認画面には token を送らない。
  * - WEBAPP_URL が未設定・形式不正なら、確認画面も保存も中止する。
@@ -44,12 +45,8 @@ const ENROLL_IN_PROGRESS = '処理中';
 function setupEnrollmentSheet() {
   requireAdmin_();
   const created = withDocumentLock_(() => {
-    const ss = getSS_();
-    if (ss.getSheetByName(SHEET_ENROLL)) return false;
-    const sh = ss.insertSheet(SHEET_ENROLL);
-    sh.getRange(1, 1, 1, ENROLL_HEADERS.length).setValues([ENROLL_HEADERS]);
-    sh.getRange(2, 1, 999, ENROLL_HEADERS.length).setNumberFormat('@');  // child_id の先頭ゼロや日付の自動変換を防ぐ
-    sh.setFrozenRows(1);
+    if (getSS_().getSheetByName(SHEET_ENROLL)) return false;
+    ensureEnrollSheet_();  // child_id の先頭ゼロや日付の自動変換を防ぐため、データ行は書式なしテキスト
     return true;
   });
   SpreadsheetApp.getUi().alert(created
@@ -62,7 +59,7 @@ function openEnrollDialog() {
   requireAdmin_();
   const checked = getValidWebappUrl_();
   if (checked.error) { SpreadsheetApp.getUi().alert(checked.error); return; }
-  openAdminDialog_('enroll', '新入園登録の確認');
+  openAdminDialog_('enroll', '新入園登録（シートの未処理行・途中で止まった登録）の確認');
 }
 
 /************ 読み取り ************/
@@ -166,10 +163,27 @@ function enrollSheetForClass_(cls) {
  * 返す plan.items は1行ずつ: { rowNum, resume, cid, manual, name, birthday, birthdayRaw, gender, cls, fy, sheet }
  */
 function planEnrollment_() {
+  const E = readEnrollRows_();
+  E.rows.forEach(r => { r.label = `${SHEET_ENROLL} ${r.rowNum}行目`; r.ref = `${r.rowNum}行目`; });
+  const p = planEnrollRows_(E.rows.filter(r => r.result !== ENROLL_DONE), E.rows);
+  p.fingerprint = sha256Hex_({
+    kind: 'enroll',
+    master: p.m.rows.map(r => [r.cid, r.token, r.name, r.birthday, r.cls]),
+    enroll: E.rows.map(r => [r.rowNum, String(r.manualCid), r.name, r.birthday, r.gender, r.cls, r.fyRaw, r.sheet, r.result, r.recordedCid]),
+    items: p.items.map(it => [it.rowNum, it.cid, it.sheet]),
+  });
+  return p;
+}
+
+/**
+ * 登録する行（シートの未処理行、またはモーダルで入力した行）を検証し、child_id の採番と振り分けを決める。書き込みはしない。
+ * rows の各行: { label, ref, rowNum, name, birthday, birthdayRaw, gender, cls, fyRaw, sheet, manualCid, result, recordedCid }
+ * reserved: 採番の基準に含める行（シートで処理中のまま残っている行の child_id など）
+ */
+function planEnrollRows_(rows, reserved) {
   const errors = [];
   const warnings = [];
   const m = readMasterRows_();
-  const E = readEnrollRows_();
   const inputSheetNames = getInputSheets_().map(s => s.getName());
   const fyNow = currentFiscalYear_();
 
@@ -181,7 +195,7 @@ function planEnrollment_() {
   inputScan.errors.forEach(e => errors.push('入力シート: ' + e));
   inputScan.rows.forEach(r => { if (!inputIdWhere.has(r.cid)) inputIdWhere.set(r.cid, `${r.sheet} ${r.rowNum}行目`); });
   const batchManual = [];
-  E.rows.forEach(r => {
+  rows.concat(reserved || []).forEach(r => {
     if (r.result === ENROLL_DONE) return;
     const c = checkManualChildId_(r.manualCid);
     if (c.ok) batchManual.push(normalizeId_(c.value));
@@ -198,9 +212,8 @@ function planEnrollment_() {
   const knownClasses = new Set(m.rows.map(r => r.cls).filter(Boolean));
   const items = [];
 
-  E.rows.forEach(r => {
-    if (r.result === ENROLL_DONE) return;
-    const where = `${SHEET_ENROLL} ${r.rowNum}行目（${r.name}）`;
+  rows.forEach(r => {
+    const where = `${r.label}（${r.name}）`;
     const resume = r.result.startsWith(ENROLL_IN_PROGRESS) && !!r.recordedCid;
     const errs = [];
 
@@ -225,8 +238,8 @@ function planEnrollment_() {
       }
     }
     if (cid) {
-      if (batchIds.has(cid)) errs.push(`${where}: child_id ${cid} が ${SHEET_ENROLL} ${batchIds.get(cid)}行目と重複しています`);
-      else batchIds.set(cid, r.rowNum);
+      if (batchIds.has(cid)) errs.push(`${where}: child_id ${cid} が ${batchIds.get(cid)}と重複しています`);
+      else batchIds.set(cid, r.label);
     }
 
     if (!r.birthday) errs.push(`${where}: 生年月日を読み取れません`);
@@ -265,20 +278,14 @@ function planEnrollment_() {
     if (r.birthday && existing && !(resume && existing === normalizeId_(r.recordedCid))) {
       errs.push(`${where}: 同じ氏名・生年月日の園児がすでに園児マスターにいます（child_id ${existing}）`);
     }
-    if (r.birthday && pendingKeys.has(key)) errs.push(`${where}: ${pendingKeys.get(key)}行目と同じ氏名・生年月日です`);
-    pendingKeys.set(key, r.rowNum);
+    if (r.birthday && pendingKeys.has(key)) errs.push(`${where}: ${pendingKeys.get(key)}と同じ氏名・生年月日です`);
+    pendingKeys.set(key, r.ref);
 
     errors.push(...errs);
     items.push({ rowNum: r.rowNum, resume, cid: cid || '', manual, name: r.name, birthday: r.birthday, birthdayRaw: r.birthdayRaw, gender: r.gender, cls: r.cls, fy, sheet });
   });
 
-  const fingerprint = sha256Hex_({
-    kind: 'enroll',
-    master: m.rows.map(r => [r.cid, r.token, r.name, r.birthday, r.cls]),
-    enroll: E.rows.map(r => [r.rowNum, String(r.manualCid), r.name, r.birthday, r.gender, r.cls, r.fyRaw, r.sheet, r.result, r.recordedCid]),
-    items: items.map(it => [it.rowNum, it.cid, it.sheet]),
-  });
-  return { errors, warnings, items, fingerprint };
+  return { errors, warnings, items, m };
 }
 
 function previewEnrollment() {
@@ -309,23 +316,34 @@ function applyEnrollment(fingerprint) {
     if (p.errors.length) throw new Error('エラーがあるため登録しませんでした。\n' + formatErrorList_(p.errors));
     if (p.fingerprint !== fingerprint) throw new Error('確認画面を開いた後にシートが変更されました。もう一度開き直してください。');
 
-    const E = readEnrollRows_();
-    const setResult = (rowNum, result, cid) => {
-      E.sh.getRange(rowNum, E.idx['結果'] + 1).setValue(result);
-      if (cid != null) {
-        const c = E.sh.getRange(rowNum, E.idx['登録した child_id'] + 1);
-        c.setNumberFormat('@');
-        c.setValue(String(cid));
-      }
-    };
+    const done = processEnrollItems_(p.items, checked.url);
+    const sheets = [...new Set(p.items.map(it => it.sheet))];
+    return { message: `${done} 名を登録しました。AutoCrat はこれまでどおり手動で実行してください。\n兄弟がいる場合は「👪 兄弟管理 → 兄弟グループ管理」で組んでください。` + masterFilterNotice_() + inputFilterNotice_(sheets) };
+  });
+}
 
+/**
+ * 計画済みの行を1人ずつ登録する（ロック内で呼ぶ）。各行は 新入園_登録 シートの行（rowNum）に結果を書き戻す。
+ * 先に「処理中」と child_id を記録して flush するので、途中で止まっても再実行で同じ child_id から再開できる。
+ */
+function processEnrollItems_(items, webappUrl) {
+  const E = readEnrollRows_();
+  const setResult = (rowNum, result, cid) => {
+    E.sh.getRange(rowNum, E.idx['結果'] + 1).setValue(result);
+    if (cid != null) {
+      const c = E.sh.getRange(rowNum, E.idx['登録した child_id'] + 1);
+      c.setNumberFormat('@');
+      c.setValue(String(cid));
+    }
+  };
+  {
     let done = 0;
-    for (const it of p.items) {
+    for (const it of items) {
       // 1. 先に child_id を記録して flush（途中で止まっても再実行で同じ child_id から再開する）
       if (!it.resume) setResult(it.rowNum, ENROLL_IN_PROGRESS, it.cid);
       SpreadsheetApp.flush();
       try {
-        ensureMasterRow_(it, checked.url);
+        ensureMasterRow_(it, webappUrl);
         ensureInputSheetRow_(it);
         ensureBelongsRow_(it);
         E.sh.getRange(it.rowNum, E.idx['登録日時'] + 1).setValue(new Date());
@@ -335,12 +353,171 @@ function applyEnrollment(fingerprint) {
       } catch (e) {
         setResult(it.rowNum, `${ENROLL_IN_PROGRESS}（エラー: ${e.message}）`, null);
         SpreadsheetApp.flush();
-        throw new Error(`${SHEET_ENROLL} ${it.rowNum}行目の登録中に止まりました（${done} 名は登録済み）。原因を直してから、もう一度確認画面を開くと続きから再開します。\n${e.message}`);
+        throw new Error(`${SHEET_ENROLL} ${it.rowNum}行目（${it.name}）の登録中に止まりました（${done} 名は登録済み）。原因を直してから「🌱 新入園 → 途中で止まった登録を再開」を開くと、同じ child_id で続きから再開します。\n${e.message}`);
       }
     }
+    return done;
+  }
+}
+
+/************ モーダル画面（enroll-dialog.html）からの登録 ************/
+/**
+ * 画面で入力した複数人を、確認 → 登録する。登録ロジック（検証・採番・各シートへの追加）はシートからの登録と同じ。
+ * - 画面に送るのはクラス候補・入力シート名・年度・確認結果（child_id・氏名・生年月日・クラス・入園年度・入力シート）だけ。token などは送らない。
+ * - 登録するときは、まず全員分を 新入園_登録 シート（登録ログ）に「処理中」と採番した child_id つきで書いて flush してから、1人ずつ登録する。
+ *   途中で止まっても、ログに残った child_id で「途中で止まった登録を再開」から続きを処理でき、二重登録や別の番号の採番は起きない。
+ * - ログに未完了の行が残っている間は、モーダルからの新しい登録を受け付けない（先に再開して済ませる）。
+ */
+const ENROLL_MODAL_MAX = 100;
+
+function openEnrollModalDialog() {
+  requireAdmin_();
+  const checked = getValidWebappUrl_();
+  if (checked.error) { SpreadsheetApp.getUi().alert(checked.error); return; }
+  const html = HtmlService.createTemplateFromFile('enroll-dialog').evaluate().setWidth(720).setHeight(640);
+  SpreadsheetApp.getUi().showModalDialog(html, '新入園を登録');
+}
+
+function getEnrollModalInitData() {
+  requireAdmin_();
+  const m = readMasterRows_();
+  const known = [...new Set(m.rows.map(r => r.cls).filter(Boolean))];
+  const classes = [...new Set(known.concat(Object.keys(ENROLL_CLASS_SHEETS)))].sort((a, b) => a.localeCompare(b, 'ja', { numeric: true }));
+  const fy = currentFiscalYear_();
+  const pending = pendingEnrollRows_();
+  const checked = getValidWebappUrl_();
+  return {
+    classes,
+    knownClasses: known,
+    classSheets: Object.assign({}, ENROLL_CLASS_SHEETS),
+    inputSheets: getInputSheets_().map(sh => sh.getName()),
+    fyNow: fy,
+    fyNext: fy + 1,
+    pendingCount: pending.length,
+    error: checked.error || '',
+  };
+}
+
+function previewEnrollmentFromModal(items) {
+  requireAdmin_();
+  const checked = getValidWebappUrl_();
+  if (checked.error) return { errors: [checked.error], warnings: [], canApply: false, items: [] };
+  const p = planEnrollModal_(items);
+  return {
+    errors: p.errors,
+    warnings: p.warnings,
+    fingerprint: p.fingerprint,
+    canApply: p.errors.length === 0 && p.items.length > 0,
+    items: p.items.map(it => ({
+      label: it.label, child_id: it.cid, idSource: it.manual ? '手入力' : '自動採番', name: normalizeName_(it.name), birthday: it.birthday,
+      gender: it.gender, class: it.cls, fy: it.fy, sheet: it.sheet,
+    })),
+  };
+}
+
+function applyEnrollmentFromModal(fingerprint, items) {
+  requireAdmin_();
+  const checked = getValidWebappUrl_();
+  if (checked.error) throw new Error(checked.error);
+  return withDocumentLock_(() => {
+    const p = planEnrollModal_(items);
+    if (p.errors.length) throw new Error('エラーがあるため登録しませんでした。\n' + formatErrorList_(p.errors));
+    if (p.fingerprint !== fingerprint) throw new Error('確認した後に園児マスターや入力シートが変更されました。もう一度「確認して登録」からやり直してください。');
+
+    // 1. 全員分を登録ログに「処理中」＋child_id で書いて flush（child_id をここで確定させる）
+    const sh = ensureEnrollSheet_();
+    const E = readEnrollRows_();
+    const width = Math.max(sh.getLastColumn(), ...Object.keys(E.idx).map(h => E.idx[h] + 1));
+    let rowNum = Math.max(sh.getLastRow(), 1);
+    p.items.forEach(it => {
+      rowNum++;
+      const out = new Array(width).fill('');
+      out[E.idx['child_id']] = it.manual ? String(it.cid) : '';
+      out[E.idx['氏名']] = it.name;
+      out[E.idx['生年月日']] = it.birthday;
+      out[E.idx['性別']] = it.gender;
+      out[E.idx['クラス']] = it.cls;
+      out[E.idx['入園年度']] = String(it.fy);
+      out[E.idx['入力シート']] = it.manualSheet;
+      out[E.idx['結果']] = ENROLL_IN_PROGRESS;
+      out[E.idx['登録した child_id']] = String(it.cid);
+      if (rowNum > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 1);
+      const range = sh.getRange(rowNum, 1, 1, width);
+      range.setNumberFormat('@');
+      range.setValues([out]);
+      it.rowNum = rowNum;
+      it.resume = true; // 「処理中」と child_id は書いた
+    });
+    SpreadsheetApp.flush();
+
+    // 2. 1人ずつ登録（シートからの登録と同じ処理）
+    const done = processEnrollItems_(p.items, checked.url);
     const sheets = [...new Set(p.items.map(it => it.sheet))];
-    return { message: `${done} 名を登録しました。AutoCrat はこれまでどおり手動で実行してください。\n兄弟がいる場合は「👪 兄弟管理 → 兄弟グループ管理」で組んでください。` + masterFilterNotice_() + inputFilterNotice_(sheets) };
+    const list = p.items.map(it => `・${it.cid} ${normalizeName_(it.name)}（${it.cls} → ${it.sheet}）`).join('\n');
+    return {
+      message: `${done} 名を登録しました。\n${list}\n\nAutoCrat はこれまでどおり手動で実行してください。\n兄弟がいる場合は「👪 兄弟管理 → 兄弟グループ管理」で組んでください。` +
+        masterFilterNotice_() + inputFilterNotice_(sheets),
+      registered: p.items.map(it => ({ child_id: it.cid, name: normalizeName_(it.name), class: it.cls, sheet: it.sheet })),
+    };
   });
+}
+
+/** 画面の入力を検証用の行にする。形が正しくなければ止める */
+function normalizeEnrollModalItems_(items) {
+  if (!Array.isArray(items) || items.length === 0) throw new Error('登録する園児がいません。');
+  if (items.length > ENROLL_MODAL_MAX) throw new Error(`一度に登録できるのは ${ENROLL_MODAL_MAX} 名までです。`);
+  const str = v => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
+  return items.map((x, i) => {
+    const o = x && typeof x === 'object' ? x : {};
+    const name = str(o.name).trim().slice(0, 100);
+    const bd = str(o.birthday).trim();
+    const sheet = str(o.sheet).trim();
+    return {
+      label: `${i + 1}人目`, ref: `${i + 1}人目`, rowNum: null,
+      name, birthdayRaw: bd, birthday: parseDateCell_(bd),
+      gender: str(o.gender).trim(), cls: str(o.cls).trim(), fyRaw: str(o.fy).trim(),
+      sheet, manualCid: str(o.cid), result: '', recordedCid: '',
+    };
+  });
+}
+
+function planEnrollModal_(items) {
+  const rows = normalizeEnrollModalItems_(items);
+  const pending = pendingEnrollRows_();
+  const p = planEnrollRows_(rows, pending);
+  rows.forEach((r, i) => {
+    if (!r.name) p.errors.push(`${r.label}: 氏名が空です`);
+    if (p.items[i]) { p.items[i].label = r.label; p.items[i].manualSheet = r.sheet; }
+  });
+  if (pending.length) {
+    p.errors.unshift(`${SHEET_ENROLL} シートに登録が済んでいない行があります（${pending.map(r => r.rowNum + '行目').join('、')}）。` +
+      '先に「🌱 新入園 → 途中で止まった登録を再開」で済ませてください。');
+  }
+  p.fingerprint = sha256Hex_({
+    kind: 'enrollModal',
+    master: p.m.rows.map(r => [r.cid, r.token, r.name, r.birthday, r.cls]),
+    items: p.items.map(it => [it.cid, it.manual, it.name, it.birthday, it.gender, it.cls, it.fy, it.sheet, it.manualSheet]),
+    pending: pending.map(r => r.rowNum),
+  });
+  return p;
+}
+
+/** 登録ログ（新入園_登録）で、まだ「登録済」になっていない行（シートが無ければ []） */
+function pendingEnrollRows_() {
+  if (!getSS_().getSheetByName(SHEET_ENROLL)) return [];
+  return readEnrollRows_().rows.filter(r => r.result !== ENROLL_DONE);
+}
+
+/** 登録ログ（新入園_登録）シートを用意する（無ければ見出しつきで作る）。ロック内で呼ぶ */
+function ensureEnrollSheet_() {
+  const ss = getSS_();
+  let sh = ss.getSheetByName(SHEET_ENROLL);
+  if (sh) return sh;
+  sh = ss.insertSheet(SHEET_ENROLL);
+  sh.getRange(1, 1, 1, ENROLL_HEADERS.length).setValues([ENROLL_HEADERS]);
+  sh.getRange(2, 1, 999, ENROLL_HEADERS.length).setNumberFormat('@');
+  sh.setFrozenRows(1);
+  return sh;
 }
 
 /** 園児マスターにフィルタがあり、その範囲より下に行が増えた場合の案内（フィルタ自体は変更しない） */

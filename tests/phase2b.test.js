@@ -41,7 +41,7 @@ function makeWorld(enrollRows, opts = {}) {
       ...(opts.allClassSheets ? Object.fromEntries(['ポピー', 'ミント', 'ミモザ', 'オリーブ'].map(c => ['入力_月次_' + c, [[c], inputHeader]])) : {}),
       ...(opts.extraSheets || {}),
       '入力_月次_ばら': opts.baraBroken ? [['ばら'], ['id', 'name']] : [['ばら'], inputHeader, ['1', '山田 太郎', 'ばら', '', '']],
-      '新入園_登録': [opts.enrollHeader || ENROLL_H, ...enrollRows],
+      ...(opts.noEnrollSheet ? {} : { '新入園_登録': [opts.enrollHeader || ENROLL_H, ...enrollRows] }),
     },
   });
 }
@@ -238,7 +238,7 @@ for (const url of [undefined, 'https://script.google.com/macros/s/x/dev']) {
   const e = makeWorld([er('伊藤 四郎', '2023-01-01', 'ばら', FY, '入力_月次_ばら'), er('次の子', '2024-06-01', 'ベリー', FY)], { baraBroken: true });
   const p = e.previewEnrollment();
   assert.deepStrictEqual(p.errors, []);
-  assert.throws(() => e.applyEnrollment(p.fingerprint), /2行目の登録中に止まりました（0 名は登録済み）/);
+  assert.throws(() => e.applyEnrollment(p.fingerprint), /2行目（伊藤 四郎）の登録中に止まりました（0 名は登録済み）/);
   const eg = grid(e, '新入園_登録');
   assert.match(eg[1][RES], /^処理中（エラー: /);
   assert.strictEqual(eg[1][REC], '21');
@@ -344,11 +344,153 @@ for (const url of [undefined, 'https://script.google.com/macros/s/x/dev']) {
   assert.doesNotMatch(r.message, /入力_月次_ラベンダー」のフィルタ/, '範囲内なら案内しない');
 }
 
+// ---- モーダル画面からの登録 ----
+const mi = (name, birthday, cls, extra = {}) => Object.assign({ name, birthday, gender: '女', cls, fy: String(FY), sheet: '', cid: '' }, extra);
+{
+  const e = makeWorld([], { allClassSheets: true, master: g => { g[6][2] = 'ポピー1'; return g; } });
+  const d = e.getEnrollModalInitData();
+  assert(d.classes.includes('ポピー1') && d.classes.includes('ラベンダー') && d.classes.includes('ばら'), 'マスターのクラス＋学年名');
+  assert.strictEqual(new Set(d.classes).size, d.classes.length, '重複なし');
+  assert.deepStrictEqual(d.classes, d.classes.slice().sort((a, b) => a.localeCompare(b, 'ja', { numeric: true })));
+  assert(d.inputSheets.includes('入力_月次_ポピー'));
+  assert.deepStrictEqual([d.fyNow, d.fyNext], [FY, FY + 1]);
+  assert.strictEqual(d.pendingCount, 0);
+  const json = JSON.stringify(d);
+  assert(!/"t\d"|exec\?t=|qrt|token|parent_url|QRコードURL/.test(json), '初期データに token 系を含めない');
+}
+{
+  // 正常: 複数人・組番号つき・自動採番・手入力ID。登録ログ（新入園_登録）は無くても作る
+  const e = makeWorld([], { allClassSheets: true, noEnrollSheet: true, master: g => { g[6][2] = 'ポピー1'; return g; } });
+  assert.strictEqual(e.getEnrollModalInitData().pendingCount, 0, '登録ログが無くても動く');
+  const items = [
+    mi('ポピーの子', '2021-05-01', 'ポピー1'),
+    mi('ポピー三組', '2021-05-02', 'ポピー3', { gender: '' }),
+    mi('手入力の子', '2025-05-03', 'ラベンダー', { cid: '50', fy: String(FY + 1) }),
+    mi('手動シート', '2024-05-04', 'ばら', { sheet: '入力_月次_ばら' }),
+  ];
+  const p = e.previewEnrollmentFromModal(items);
+  assert.deepStrictEqual(p.errors, []);
+  assert.strictEqual(p.canApply, true);
+  assert.deepStrictEqual(p.items.map(i => [i.label, i.child_id, i.idSource, i.class, i.sheet]), [
+    ['1人目', '51', '自動採番', 'ポピー1', '入力_月次_ポピー'], ['2人目', '52', '自動採番', 'ポピー3', '入力_月次_ポピー'],
+    ['3人目', '50', '手入力', 'ラベンダー', '入力_月次_ラベンダー'], ['4人目', '53', '自動採番', 'ばら', '入力_月次_ばら']]);
+  assert.match(p.warnings.join('\n'), /2人目（ポピー三組）: クラス「ポピー3」は園児マスターにまだ無いクラス名です/);
+  assert.match(p.warnings.join('\n'), /2人目（ポピー三組）: 性別が空です/);
+  assert(!/"t\d"|exec\?t=|token/.test(JSON.stringify(p)), '確認結果に token を含めない');
+  const w0 = e.writes.length;
+  const r = e.applyEnrollmentFromModal(p.fingerprint, items);
+  assert.match(r.message, /4 名を登録しました。\n・51 ポピーの子（ポピー1 → 入力_月次_ポピー）/);
+  assert.deepStrictEqual(r.registered.map(x => x.child_id), ['51', '52', '50', '53']);
+  assert(!/"t\d"|exec\?t=|token/.test(JSON.stringify(r)));
+  const mw = e.writes.slice(w0).filter(w => w[0] === '園児マスター');
+  assert(mw.every(w => w[2] !== 13 && (w[2] < 15 || w[2] > 18) && (w[2] < 9 || w[2] > 12) && w[2] !== 19), 'M・O〜R・sibling・family_id 列には書かない');
+  const g = grid(e, '園児マスター');
+  const byId = id => g.find(x => String(x[0]) === id);
+  assert.strictEqual(byId('51')[2], 'ポピー1');
+  assert.strictEqual(byId('50')[3], '2025-05-03');
+  assert.match(byId('52')[5], /^[0-9a-f]{40}$/);
+  assert.deepStrictEqual(grid(e, '入力_月次_ポピー').slice(2).map(x => x.slice(0, 3)), [['51', 'ポピーの子', 'ポピー1'], ['52', 'ポピー三組', 'ポピー3']]);
+  assert.deepStrictEqual(grid(e, '所属_年度').slice(3).map(x => x.slice(0, 3)), [['51', FY, 'ポピー1'], ['52', FY, 'ポピー3'], ['50', FY + 1, 'ラベンダー'], ['53', FY, 'ばら']]);
+  // 登録ログ
+  const log = grid(e, '新入園_登録');
+  assert.deepStrictEqual(log[0], ENROLL_H);
+  assert.deepStrictEqual(log.slice(1).map(x => [x[0], x[1], x[4], x[6], x[RES], x[REC]]), [
+    ['', 'ポピーの子', 'ポピー1', '', '登録済', '51'], ['', 'ポピー三組', 'ポピー3', '', '登録済', '52'],
+    ['50', '手入力の子', 'ラベンダー', '', '登録済', '50'], ['', '手動シート', 'ばら', '入力_月次_ばら', '登録済', '53']]);
+  assert.strictEqual(e.previewEnrollment().items.length, 0, 'シート側に未処理の行は残らない');
+}
+{
+  // エラー: 既存マスターと重複・不正クラス・全角ID・フォーム内重複・空欄・形の不正
+  const e = makeWorld([], { allClassSheets: true });
+  const p = e.previewEnrollmentFromModal([
+    mi('山田 太郎', '2020-05-01', 'ばら', { sheet: '入力_月次_ばら' }),
+    mi('全角組', '2021-05-01', 'ポピー１'),
+    mi('組つき', '2021-05-02', 'ポピー組'),
+    mi('全角ID', '2021-05-03', 'ポピー', { cid: '３０' }),
+    mi('既存ID', '2021-05-04', 'ポピー', { cid: '8' }),
+    mi('同じ子', '2021-05-05', 'ポピー'),
+    mi('同じ子', '2021-05-05', 'ポピー'),
+    mi('', '2021-05-06', 'ポピー'),
+    mi('日付なし', '', 'ポピー'),
+    mi('年度違い', '2021-05-07', 'ポピー', { fy: String(FY - 1) }),
+    mi('シート無し', '2021-05-08', 'ポピー', { sheet: '入力_月次_ない' }),
+  ]);
+  const msg = p.errors.join('\n');
+  [/1人目（山田 太郎）: 同じ氏名・生年月日の園児がすでに園児マスターにいます/, /2人目（全角組）: クラス「ポピー１」は自動振り分けの対応表にありません/,
+    /3人目（組つき）: クラス「ポピー組」は自動振り分けの対応表にありません/, /4人目（全角ID）: child_id「３０」は半角数字だけ/,
+    /5人目（既存ID）: child_id 8 は園児マスターにすでにあります/, /7人目（同じ子）: 6人目と同じ氏名・生年月日です/,
+    /8人目: 氏名が空です/, /9人目（日付なし）: 生年月日を読み取れません/, /10人目（年度違い）: 入園年度 \d{4} は今年度/,
+    /11人目（シート無し）: 入力シート「入力_月次_ない」は対象の入力シートにありません/].forEach(re => assert.match(msg, re));
+  assert.strictEqual(p.canApply, false);
+  const w0 = e.writes.length;
+  assert.throws(() => e.applyEnrollmentFromModal(p.fingerprint, [mi('全角組', '2021-05-01', 'ポピー１')]), /エラーがあるため登録しませんでした/);
+  assert.strictEqual(e.writes.length, w0, 'エラー時は何も書かない');
+  assert.throws(() => e.previewEnrollmentFromModal([]), /登録する園児がいません/);
+  assert.throws(() => e.previewEnrollmentFromModal('x'), /登録する園児がいません/);
+  assert.throws(() => e.previewEnrollmentFromModal(new Array(101).fill(mi('a', '2021-01-01', 'ポピー'))), /100 名まで/);
+}
+{
+  // 確認後に内容やシートが変わったら登録しない
+  const e = makeWorld([], { allClassSheets: true });
+  const items = [mi('A', '2021-05-01', 'ポピー')];
+  const p = e.previewEnrollmentFromModal(items);
+  assert.throws(() => e.applyEnrollmentFromModal(p.fingerprint, [mi('B', '2021-05-01', 'ポピー')]), /変更されました/);
+  grid(e, '入力_月次_ラズベリー').push(['40', '入力シートに追加', 'ラズベリー', '', '']);   // 採番が変わる
+  assert.throws(() => e.applyEnrollmentFromModal(p.fingerprint, items), /変更されました/);
+}
+{
+  // 途中で止まったら: ログに全員分の child_id が残り、シート側の再開で同じ child_id のまま続きを登録する。未完了の間はモーダルから受け付けない
+  const e = makeWorld([], { baraBroken: true });
+  const items = [mi('止まる子', '2023-01-01', 'ばら', { sheet: '入力_月次_ばら' }), mi('次の子', '2024-06-01', 'ベリー')];
+  const p = e.previewEnrollmentFromModal(items);
+  assert.deepStrictEqual(p.errors, []);
+  assert.throws(() => e.applyEnrollmentFromModal(p.fingerprint, items), /2行目（止まる子）の登録中に止まりました（0 名は登録済み）.*途中で止まった登録を再開/s);
+  const log = grid(e, '新入園_登録');
+  assert.deepStrictEqual(log.slice(1).map(x => [x[RES].slice(0, 3), x[REC]]), [['処理中', '21'], ['処理中', '22']], '全員分の child_id を先に記録');
+  assert.strictEqual(e.getEnrollModalInitData().pendingCount, 2);
+  assert.match(e.previewEnrollmentFromModal([mi('別の子', '2024-07-01', 'ベリー')]).errors[0], /登録が済んでいない行があります（2行目、3行目）/);
+  grid(e, '入力_月次_ばら')[1] = inputHeader.slice();
+  const p2 = e.previewEnrollment();
+  assert.deepStrictEqual(p2.errors, []);
+  assert.deepStrictEqual(p2.items.map(i => [i.child_id, i.resume]), [['21', true], ['22', true]]);
+  e.applyEnrollment(p2.fingerprint);
+  const g = grid(e, '園児マスター');
+  assert.deepStrictEqual(['21', '22'].map(id => g.filter(x => String(x[0]) === id).length), [1, 1], '二重登録しない');
+  assert.strictEqual(g.filter(x => /^2[3-9]$/.test(String(x[0]))).length, 0, '別の child_id を採番しない');
+  assert.strictEqual(e.getEnrollModalInitData().pendingCount, 0);
+  assert.deepStrictEqual(e.previewEnrollmentFromModal([mi('別の子', '2024-07-01', 'ベリー')]).items.map(i => i.child_id), ['23']);
+}
+{
+  // WEBAPP_URL が無ければ中止
+  const e = makeWorld([], { props: { WEBAPP_URL: 'bad' } });
+  assert.match(e.previewEnrollmentFromModal([mi('A', '2021-05-01', 'ベリー')]).errors.join(), /WEBAPP_URL/);
+  assert.throws(() => e.applyEnrollmentFromModal('x', [mi('A', '2021-05-01', 'ベリー')]), /WEBAPP_URL/);
+  e.openEnrollModalDialog();
+  assert.strictEqual(e.dialogs.length, 0);
+}
+{
+  const e = makeWorld([]);
+  e.openEnrollModalDialog();
+  assert.deepStrictEqual(e.dialogs, ['新入園を登録']);
+}
+{
+  // 画面 HTML: innerHTML などを使わない・token 系を扱わない。メニューの先頭はモーダル
+  const fs = require('fs'), path = require('path');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'enroll-dialog.html'), 'utf8');
+  assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(html));
+  assert(!/token|parent_url|QRコードURL/.test(html.replace('token などは届かない', '')));
+  const { SRC } = require('./gas-mock');
+  const menu = SRC.slice(SRC.indexOf("createMenu('🌱 新入園')"), SRC.indexOf('.addToUi()', SRC.indexOf("createMenu('🌱 新入園')")));
+  assert.deepStrictEqual([...menu.matchAll(/addItem\('([^']+)', '([^']+)'\)/g)].map(m => m[2]), ['openEnrollModalDialog', 'openEnrollDialog']);
+  assert.match(menu, /addItem\('新入園を登録', 'openEnrollModalDialog'\)/);
+}
+
 // ---- 管理者チェック ----
 for (const email of ['', 'staff@example.com']) {
   const e = makeWorld([er('A', '2024-06-01', 'ベリー', FY)]);
   const e2 = makeEnv({ email, props: e.props, sheets: {} });
-  for (const fn of ['setupEnrollmentSheet', 'openEnrollDialog', 'previewEnrollment', 'applyEnrollment']) {
+  for (const fn of ['setupEnrollmentSheet', 'openEnrollDialog', 'previewEnrollment', 'applyEnrollment',
+    'openEnrollModalDialog', 'getEnrollModalInitData', 'previewEnrollmentFromModal', 'applyEnrollmentFromModal']) {
     assert.throws(() => e2[fn]('x'), /(取得できません|管理者のみ)/, fn);
   }
 }

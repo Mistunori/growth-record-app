@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; font-size: 13px; color: #222; margin: 0; padding: 0; background: #faf8f4; }
+  .top { position: sticky; top: 0; z-index: 2; background: #faf8f4; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; }
+  .toolbar { background: #5a7a6a; }
+  .toolbar .count { color: #fff; flex: 1; text-align: center; font-weight: bold; }
+  button { font-size: 13px; padding: 5px 12px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; }
+  button:disabled { color: #aaa; cursor: default; }
+  .toolbar button { border-color: #fff; }
+  .primary { background: #2e7d52; color: #fff; border-color: #2e7d52 !important; }
+  .primary:hover:not(:disabled) { background: #1e6040; border-color: #1e6040 !important; }
+  .primary:disabled { background: #9dbfac; border-color: #9dbfac !important; color: #fff; }
+  .link { border: none; background: none; color: #2e7d52; padding: 0 2px; text-decoration: underline; font-size: 12px; }
+  .msg { padding: 6px 12px; font-size: 12px; white-space: pre-line; }
+  .errors { color: #b00020; }
+  .warnings { color: #8a5a00; }
+  .ok { color: #137333; }
+  .okbox { background: #e8f0ec; border-left: 4px solid #2e7d52; margin: 8px 12px; padding: 8px 12px; white-space: pre-line; line-height: 1.6; }
+  ul { margin: 2px 0; padding-left: 18px; }
+  #main { padding: 4px 12px 12px; }
+  .card { background: #fff; border: 1px solid #dfe6e1; border-radius: 6px; padding: 8px 10px; margin: 8px 0; }
+  .card .head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; color: #5a7a6a; font-weight: bold; font-size: 12px; }
+  .card .head .spacer { flex: 1; }
+  .grid { display: grid; grid-template-columns: 2fr 1.3fr 0.9fr; gap: 6px 10px; }
+  .grid2 { display: grid; grid-template-columns: 1.4fr 0.9fr 1.7fr 0.9fr; gap: 6px 10px; margin-top: 6px; }
+  label.f { display: flex; flex-direction: column; font-size: 11px; color: #555; gap: 2px; }
+  label.f .req::after { content: " *"; color: #b00020; }
+  input, select { font-size: 13px; padding: 4px 6px; border: 1px solid #ccc; border-radius: 4px; width: 100%; background: #fff; }
+  input.small { font-size: 12px; }
+  .auto { color: #777; font-size: 12px; padding: 5px 0; }
+  .note { color: #777; font-size: 11px; margin-top: 4px; }
+  .rowerr { color: #b00020; font-size: 12px; margin-top: 4px; white-space: pre-line; }
+  table { border-collapse: collapse; width: 100%; background: #fff; }
+  th { background: #e8f0ec; text-align: left; font-weight: normal; color: #555; font-size: 12px; padding: 4px 6px; white-space: nowrap; }
+  td { padding: 4px 6px; border-bottom: 1px solid #f0f0f0; font-size: 12px; }
+  .foot { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 12px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="bar toolbar">
+    <button id="addBtn">行を追加</button>
+    <span class="count" id="count">入力中: 0名</span>
+    <button id="checkBtn" class="primary" disabled>確認して登録（0名）</button>
+  </div>
+  <div id="msgs"></div>
+</div>
+<div id="main"><div class="msg">読み込み中…</div></div>
+<datalist id="classList"></datalist>
+<div class="foot" id="foot"><button id="closeBtn">閉じる</button></div>
+
+<script>
+  // サーバーから届くのはクラス候補・入力シート名・年度・確認結果だけ（token などは届かない）。
+  // 画面に出す文字はすべて textContent で入れる（HTML として埋め込まない）。
+  const NOISE_RE = /[\s\u200B-\u200F\uFEFF]+/g;
+  let init = null;
+  let rows = [];
+  let seq = 0;
+  let step = 'form';        // form / confirm / busy
+  let preview = null;
+
+  const $ = id => document.getElementById(id);
+  function el(tag, text, cls) {
+    const e = document.createElement(tag);
+    if (text != null) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+  }
+  function option(value, text, selected) {
+    const o = el('option', text);
+    o.value = value;
+    if (selected) o.selected = true;
+    return o;
+  }
+  function errText(err) { return 'エラー: ' + (err && err.message ? err.message : err); }
+
+  // ---- 振り分け（サーバーの enrollSheetForClass_ と同じ規則） ----
+  function sheetForClass(cls) {
+    const has = k => Object.prototype.hasOwnProperty.call(init.classSheets, k);
+    if (has(cls)) return init.classSheets[cls];
+    const base = cls.replace(/[0-9]+$/, '');
+    if (base !== cls && base !== '' && has(base)) return init.classSheets[base];
+    return null;
+  }
+
+  function newRow() { return { id: ++seq, name: '', birthday: '', gender: '', cls: '', fy: String(init.fyNow), manual: false, sheet: '', cid: '', touched: false }; }
+
+  // ---- 入力チェック（画面内の簡易チェック。最終的な確認はサーバーで行う） ----
+  function rowErrors(r) {
+    const e = [];
+    if (!r.name.trim()) e.push('氏名が空です');
+    if (!r.birthday) e.push('生年月日が空です');
+    if (!r.cls.trim()) e.push('クラスが空です');
+    else if (!r.manual) {
+      const s = sheetForClass(r.cls.trim());
+      if (!s) e.push('クラス「' + r.cls.trim() + '」から入力シートを決められません（組番号は半角数字で、例: ポピー1）。「手動で選ぶ」で指定してください');
+      else if (init.inputSheets.indexOf(s) === -1) e.push('振り分け先「' + s + '」が入力シートにありません');
+    }
+    if (r.manual && !r.sheet) e.push('入力シートを選んでください');
+    if (r.cid !== '' && !/^[0-9]+$/.test(r.cid)) e.push('child_id は半角数字だけで入れてください（空欄なら自動採番）');
+    const key = r.name.replace(NOISE_RE, '') + '|' + r.birthday;
+    if (r.name.trim() && r.birthday) {
+      const first = rows.find(x => x !== r && x.name.replace(NOISE_RE, '') + '|' + x.birthday === key);
+      if (first && rows.indexOf(first) < rows.indexOf(r)) e.push((rows.indexOf(first) + 1) + '人目と同じ氏名・生年月日です');
+    }
+    const cidDup = r.cid !== '' && rows.find(x => x !== r && x.cid !== '' && x.cid.replace(/^0+/, '') === r.cid.replace(/^0+/, ''));
+    if (cidDup && rows.indexOf(cidDup) < rows.indexOf(r)) e.push((rows.indexOf(cidDup) + 1) + '人目と同じ child_id です');
+    return e;
+  }
+
+  function refresh() {
+    let anyErr = false;
+    rows.forEach((r, i) => {
+      const errs = rowErrors(r);
+      if (errs.length) anyErr = true;
+      const box = $('err' + r.id);
+      if (box) box.textContent = r.touched ? errs.join('\n') : '';
+      const auto = $('auto' + r.id);
+      if (auto) {
+        const s = r.cls.trim() ? sheetForClass(r.cls.trim()) : null;
+        auto.textContent = '自動: ' + (s || '（クラスを入れると表示）');
+      }
+      const note = $('note' + r.id);
+      if (note) note.textContent = r.cls.trim() && init.knownClasses.indexOf(r.cls.trim()) === -1 && sheetForClass(r.cls.trim())
+        ? '「' + r.cls.trim() + '」は園児マスターにまだ無いクラス名です（確認画面で注意に出ます）' : '';
+      const head = $('head' + r.id);
+      if (head) head.textContent = (i + 1) + '人目' + (r.name.trim() ? '：' + r.name.trim() : '');
+    });
+    $('count').textContent = '入力中: ' + rows.length + '名';
+    $('checkBtn').textContent = '確認して登録（' + rows.length + '名）';
+    $('checkBtn').disabled = step !== 'form' || rows.length === 0 || anyErr;
+    $('addBtn').disabled = step !== 'form';
+  }
+
+  // ---- 入力フォーム ----
+  function field(label, req, input) {
+    const l = el('label', null, 'f');
+    l.appendChild(el('span', label, req ? 'req' : null));
+    l.appendChild(input);
+    return l;
+  }
+  function bind(input, r, key, ev) {
+    input.addEventListener(ev || 'input', () => { r[key] = input.value; r.touched = true; refresh(); });
+  }
+  function renderForm() {
+    const main = $('main');
+    main.textContent = '';
+    if (!rows.length) main.appendChild(el('div', '「行を追加」で入力欄を増やしてください', 'msg'));
+    rows.forEach(r => {
+      const card = el('div', null, 'card');
+      const head = el('div', null, 'head');
+      const title = el('span'); title.id = 'head' + r.id; head.appendChild(title);
+      head.appendChild(el('span', null, 'spacer'));
+      const del = el('button', '削除');
+      del.addEventListener('click', () => { rows = rows.filter(x => x !== r); renderForm(); });
+      head.appendChild(del);
+      card.appendChild(head);
+
+      const g1 = el('div', null, 'grid');
+      const name = el('input'); name.value = r.name; name.placeholder = '例: 山田 花子'; bind(name, r, 'name');
+      g1.appendChild(field('氏名', true, name));
+      const bd = el('input'); bd.type = 'date'; bd.value = r.birthday; bind(bd, r, 'birthday'); bind(bd, r, 'birthday', 'change');
+      g1.appendChild(field('生年月日', true, bd));
+      const gender = el('select');
+      [['', '未選択'], ['男', '男'], ['女', '女']].forEach(([v, t]) => gender.appendChild(option(v, t, r.gender === v)));
+      bind(gender, r, 'gender', 'change');
+      g1.appendChild(field('性別', false, gender));
+      card.appendChild(g1);
+
+      const g2 = el('div', null, 'grid2');
+      const cls = el('input'); cls.value = r.cls; cls.setAttribute('list', 'classList'); cls.placeholder = '例: ポピー1'; bind(cls, r, 'cls'); bind(cls, r, 'cls', 'change');
+      g2.appendChild(field('クラス', true, cls));
+      const fy = el('select');
+      [init.fyNow, init.fyNext].forEach((y, k) => fy.appendChild(option(String(y), y + (k ? '（来年度）' : '（今年度）'), r.fy === String(y))));
+      bind(fy, r, 'fy', 'change');
+      g2.appendChild(field('入園年度', true, fy));
+
+      const sheetBox = el('div');
+      if (!r.manual) {
+        const auto = el('div', null, 'auto'); auto.id = 'auto' + r.id; sheetBox.appendChild(auto);
+        const sw = el('button', '手動で選ぶ', 'link');
+        sw.addEventListener('click', () => { r.manual = true; r.sheet = ''; renderForm(); });
+        sheetBox.appendChild(sw);
+      } else {
+        const sel = el('select');
+        sel.appendChild(option('', '選んでください', r.sheet === ''));
+        init.inputSheets.forEach(n => sel.appendChild(option(n, n, r.sheet === n)));
+        bind(sel, r, 'sheet', 'change');
+        sheetBox.appendChild(sel);
+        const sw = el('button', '自動に戻す', 'link');
+        sw.addEventListener('click', () => { r.manual = false; r.sheet = ''; renderForm(); });
+        sheetBox.appendChild(sw);
+      }
+      g2.appendChild(field('入力シート', false, sheetBox));
+      const cid = el('input', null, 'small'); cid.value = r.cid; cid.placeholder = '空欄なら自動採番'; cid.inputMode = 'numeric'; bind(cid, r, 'cid');
+      g2.appendChild(field('child_id（任意）', false, cid));
+      card.appendChild(g2);
+
+      const note = el('div', null, 'note'); note.id = 'note' + r.id; card.appendChild(note);
+      const err = el('div', null, 'rowerr'); err.id = 'err' + r.id; card.appendChild(err);
+      main.appendChild(card);
+    });
+    renderFoot();
+    refresh();
+  }
+
+  // ---- 確認ステップ ----
+  function list(box, title, items, cls) {
+    if (!items || !items.length) return;
+    const d = el('div', null, 'msg ' + cls);
+    d.appendChild(el('div', title + '（' + items.length + ' 件）'));
+    const ul = el('ul');
+    items.forEach(t => ul.appendChild(el('li', t)));
+    d.appendChild(ul);
+    box.appendChild(d);
+  }
+  function renderConfirm() {
+    const main = $('main');
+    main.textContent = '';
+    main.appendChild(el('div', preview.canApply ? 'この内容で登録します。内容を確認してください。' : 'エラーがあるため登録できません。「戻って直す」で修正してください。',
+      'msg ' + (preview.canApply ? 'ok' : 'errors')));
+    list(main, 'エラー（登録できません）', preview.errors, 'errors');
+    list(main, '注意', preview.warnings, 'warnings');
+    if (preview.items.length) {
+      const t = el('table');
+      const hr = el('tr');
+      ['', 'child_id', '氏名', '生年月日', '性別', 'クラス', '入園年度', '入力シート'].forEach(h => hr.appendChild(el('th', h)));
+      t.appendChild(hr);
+      preview.items.forEach(it => {
+        const tr = el('tr');
+        [it.label, (it.child_id || '—') + '（' + it.idSource + '）', it.name, it.birthday, it.gender || '未選択', it.class, it.fy == null ? '' : String(it.fy), it.sheet || '—']
+          .forEach(v => tr.appendChild(el('td', v)));
+        t.appendChild(tr);
+      });
+      main.appendChild(t);
+    }
+    renderFoot();
+    refresh();
+  }
+
+  function renderFoot() {
+    const foot = $('foot');
+    foot.textContent = '';
+    if (step === 'confirm') {
+      const back = el('button', '戻って直す');
+      back.addEventListener('click', () => { step = 'form'; preview = null; renderForm(); });
+      foot.appendChild(back);
+      const go = el('button', 'この内容で登録する', 'primary');
+      go.disabled = !preview.canApply;
+      go.addEventListener('click', apply);
+      foot.appendChild(go);
+    }
+    const close = el('button', '閉じる');
+    close.addEventListener('click', () => google.script.host.close());
+    foot.appendChild(close);
+  }
+
+  function payload() {
+    return rows.map(r => ({ name: r.name.trim(), birthday: r.birthday, gender: r.gender, cls: r.cls.trim(), fy: r.fy, sheet: r.manual ? r.sheet : '', cid: r.cid.trim() }));
+  }
+
+  function check() {
+    rows.forEach(r => { r.touched = true; });
+    refresh();
+    if ($('checkBtn').disabled) return;
+    step = 'busy';
+    $('msgs').textContent = '';
+    $('msgs').appendChild(el('div', '確認中…', 'msg'));
+    refresh();
+    google.script.run
+      .withSuccessHandler(res => { $('msgs').textContent = ''; preview = res; step = 'confirm'; renderConfirm(); })
+      .withFailureHandler(err => { step = 'form'; showMsg(errText(err), 'errors'); refresh(); })
+      .previewEnrollmentFromModal(payload());
+  }
+
+  function apply() {
+    if (!preview || !preview.canApply) return;
+    step = 'busy';
+    renderFoot();
+    $('foot').querySelectorAll('button').forEach(b => { b.disabled = true; });
+    showMsg('登録中…（閉じずにお待ちください）', '');
+    google.script.run
+      .withSuccessHandler(res => {
+        step = 'form';
+        preview = null;
+        rows = [newRow()];
+        loadInit(() => {
+          renderForm();
+          const box = el('div', res.message, 'okbox');
+          $('msgs').textContent = '';
+          $('msgs').appendChild(box);
+        });
+      })
+      .withFailureHandler(err => {
+        step = 'confirm';
+        renderConfirm();
+        showMsg(errText(err), 'errors');
+      })
+      .applyEnrollmentFromModal(preview.fingerprint, payload());
+  }
+
+  function showMsg(text, cls) {
+    $('msgs').textContent = '';
+    if (text) $('msgs').appendChild(el('div', text, 'msg ' + cls));
+    window.scrollTo(0, 0);
+  }
+
+  function loadInit(done) {
+    google.script.run
+      .withSuccessHandler(res => {
+        init = res;
+        const dl = $('classList');
+        dl.textContent = '';
+        res.classes.forEach(c => dl.appendChild(option(c, c)));
+        done();
+        if (res.error) showMsg(res.error, 'errors');
+        else if (res.pendingCount) showMsg('新入園_登録 シートに登録が済んでいない行が ' + res.pendingCount + ' 件あります。先に「🌱 新入園 → 途中で止まった登録を再開」で済ませてください。', 'warnings');
+      })
+      .withFailureHandler(err => { $('main').textContent = ''; $('main').appendChild(el('div', errText(err), 'msg errors')); })
+      .getEnrollModalInitData();
+  }
+
+  $('addBtn').addEventListener('click', () => { rows.push(newRow()); renderForm(); });
+  $('checkBtn').addEventListener('click', check);
+  loadInit(() => { rows = [newRow()]; renderForm(); });
+</script>
+</body>
+</html>

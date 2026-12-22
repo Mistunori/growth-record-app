@@ -35,8 +35,9 @@ function onOpen() {
     .addToUi();
 
   ui.createMenu('🌱 新入園')
-    .addItem('登録シートを準備', 'setupEnrollmentSheet')
-    .addItem('新入園を登録（確認画面）', 'openEnrollDialog')
+    .addItem('新入園を登録', 'openEnrollModalDialog')
+    .addSeparator()
+    .addItem('途中で止まった登録を再開（確認画面）', 'openEnrollDialog')
     .addToUi();
 
   ui.createMenu('👪 兄弟管理')
