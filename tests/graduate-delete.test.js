@@ -44,6 +44,7 @@ function world(opts = {}) {
       '新入園_登録': [ENROLL_H, ['', '山田 花子', '', '', '', '', '', '登録済', '2', ''], ['', '佐藤 一', '', '', '', '', '', '登録済', '3', ''],
         ...(opts.enroll || [])],
       '_兄弟スナップショット': [['child_id', 'siblings_sha256', 'saved_at'], ['1', 'h', 's'], ['2', 'h', 's']],
+      '卒園児_節目記録': [['child_id', 'ym', 'height', 'weight', '更新日時'], ['1', '2022-04', 85, 11, ''], ['', '', '', '', ''], ['2', '2022-04', 80, 10, ''], ['003', '2022-04', 81, 10, '']],
     },
   };
   (opts.omit || []).forEach(n => { delete conf.sheets[n]; });
@@ -101,6 +102,7 @@ const snapshot = e => JSON.stringify(Object.keys(e.sheets).map(n => [n, g(e, n)]
   assert.deepStrictEqual(ids(e, 'ログ_縦持ち'), ['2', '99']);
   assert.deepStrictEqual(ids(e, '新入園_登録', 8), ['2']);
   assert.deepStrictEqual(ids(e, '_兄弟スナップショット'), ['2']);
+  assert.deepStrictEqual(ids(e, '卒園児_節目記録'), ['2'], '印刷用に入力した節目も消す');
   assert.strictEqual(g(e, '入力_月次_オリーブ のコピー').length, 3, '控えのシートには触らない');
   // 兄弟: 1人だけ残る 2 は family_id を外し、sibling_* を消す。4・5 の組は残り、3 の情報だけ消える
   const by = c => g(e, '園児マスター').find(x => x[0] === c);

@@ -39,6 +39,15 @@
   .edit input, .edit textarea { display: block; width: 100%; margin-top: 2px; color: #222; }
   .edit textarea { height: 74px; resize: vertical; line-height: 1.5; }
   .foot { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 12px; }
+  .rec { margin-top: 8px; border-top: 1px solid #eef2ef; padding-top: 6px; }
+  .rec summary { cursor: pointer; font-weight: bold; }
+  .rec .state { font-weight: normal; font-size: 12px; margin-left: 8px; color: #5a7a6a; }
+  .rec .state.bad { color: #b00020; }
+  .rec p { margin: 4px 0; font-size: 12px; color: #777; }
+  .rec .r { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+  .rec .r input[type=text] { width: 80px; text-align: right; }
+  .rec .r input[type=month] { font-family: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid #ccc; border-radius: 4px; }
+  .rec .r button { font-size: 11px; padding: 2px 6px; }
   .hidden { display: none !important; }
 
   /* 写真を選ぶ欄。紙面の外に置くので、印刷には出ない */
@@ -240,7 +249,7 @@
   }
   function refresh(rows) {
     const none = data ? data.rows.filter(r => !r.months).length : 0;
-    $('hiddenNote').textContent = none && $('hasRec').checked ? none + '名を非表示' : '';
+    $('hiddenNote').textContent = none && $('hasRec').checked ? none + '名を非表示（紙面の画面で節目を入力するときは、チェックを外して選ぶ）' : '';
     const list = step === 'list', paper = step === 'pages';
     ['allBtn', 'clearBtn', 'nextBtn', 'filters', 'main'].forEach(id => $(id).classList.toggle('hidden', paper));
     ['backBtn', 'printBtn', 'edit', 'pages'].forEach(id => $(id).classList.toggle('hidden', !paper));
@@ -338,7 +347,7 @@
     const last = xy.length - 1;
     xy.forEach((p, i) => {
       const edge = i === 0 || i === last;
-      if (!edge && own.length > 30) return; // 点が多いと数珠つなぎに見えるので、線だけにする
+      if (!edge && own.length > 30 && !own[i].manual) return; // 点が多いと数珠つなぎに見えるので、線だけにする
       root.appendChild(svg('circle', { cx: p[0], cy: p[1], r: edge ? 1 : .6, fill: M.color, stroke: '#fff', 'stroke-width': edge ? .3 : .12 }));
     });
     // 数字を添えるのは最初と最後の点だけ
@@ -641,6 +650,7 @@
     drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files.length) addPhotos(cid, e.dataTransfer.files); });
     box.appendChild(drop);
     if (message) box.appendChild(el('div', message, 'msg errors'));
+    box.appendChild(recordForm(child).box);
     return box;
   }
   /** 写真を変えた園児の表面だけを組み直す */
@@ -654,6 +664,110 @@
     s.front = front;
     s.panel = panel;
     s.ok = fitFront(front) && s.backOk;
+    showPageMsgs();
+  }
+
+  // ---- 節目の手入力（入力が止まると「卒園児_節目記録」シートへ自動で保存する） ----
+  const SAVE_WAIT = 1200;       // 最後に入力してから保存するまで（ミリ秒）
+  const recForms = new Map();   // child_id → 入力欄。紙面を描き直しても、同じ欄を使い続ける
+  function recordForm(child) {
+    const cid = child.child_id;
+    if (recForms.has(cid)) return recForms.get(cid);
+    const F = { cid, box: el('details', null, 'rec'), state: el('span', null, 'state'), rows: [], dirty: false, bad: false, timer: null, running: null };
+    const head = el('summary', '節目の記録を入力'), list = el('div');
+    head.appendChild(F.state);
+    F.box.appendChild(head);
+    F.box.appendChild(el('p', 'スプレッドシートに記録がない年月を足せます。片方だけでもかまいません。同じ年月の値が両方にあるときは、スプレッドシートの値を使います。'));
+    F.box.appendChild(list);
+    const touch = () => {
+      F.dirty = true; F.bad = false;
+      recState(F, '入力中…');
+      clearTimeout(F.timer);
+      F.timer = setTimeout(() => saveRecords(F), SAVE_WAIT);
+    };
+    const addRow = (ym, h, w) => {
+      const r = { ym: el('input'), h: el('input'), w: el('input') }, line = el('div', null, 'r');
+      r.ym.type = 'month'; r.ym.value = ym || ''; r.ym.title = '年月';
+      line.appendChild(r.ym);
+      ['h', 'w'].forEach(k => {
+        r[k].type = 'text'; r[k].inputMode = 'decimal'; r[k].maxLength = 6;
+        r[k].value = { h, w }[k] == null ? '' : { h, w }[k];
+        r[k].title = METRICS[k].label;
+        line.appendChild(el('span', METRICS[k].label));
+        line.appendChild(r[k]);
+        line.appendChild(el('span', METRICS[k].unit));
+      });
+      ['ym', 'h', 'w'].forEach(k => r[k].addEventListener('input', touch));
+      const del = el('button', '消す');
+      del.addEventListener('click', () => { F.rows.splice(F.rows.indexOf(r), 1); line.remove(); touch(); });
+      line.appendChild(del);
+      F.rows.push(r);
+      list.appendChild(line);
+    };
+    child.manual.map(m => [m.ym, m.h, m.w]).concat(child.suggest.map(ym => [ym])).sort((a, b) => a[0].localeCompare(b[0])).forEach(a => addRow(...a));
+    if (!F.rows.length) addRow();
+    const more = el('button', '行を足す');
+    more.addEventListener('click', () => addRow());
+    F.box.appendChild(more);
+    F.box.open = !child.points.length || child.manual.length + child.suggest.length > 0;
+    recState(F, child.manual.length ? '保存済み ' + child.manual.length + '件' : '');
+    recForms.set(cid, F);
+    return F;
+  }
+  function recState(F, text, bad) {
+    F.state.textContent = text;
+    F.state.classList.toggle('bad', !!bad);
+  }
+  /** 保存する。保存中に入力が変わったら、続けてもう一度保存する。同じ園児の保存は同時に走らせない */
+  function saveRecords(F) {
+    clearTimeout(F.timer);
+    if (F.running) return F.running;
+    if (!F.dirty) return Promise.resolve(); // 保存するものが無いのに「実行中」を残さない
+    F.running = (async () => {
+      try {
+        while (F.dirty) {
+          const val = i => i.value.normalize('NFKC').trim();
+          // 年月だけの行は、まだ入力していない行とみなす
+          const rows = F.rows.map(r => ({ ym: val(r.ym), h: val(r.h), w: val(r.w) })).filter(r => r.h || r.w);
+          F.dirty = false;
+          recState(F, '保存中…');
+          const child = await new Promise((ok, ng) => google.script.run.withSuccessHandler(ok).withFailureHandler(ng).saveGraduateMilestones(F.cid, rows));
+          if (!F.dirty) recState(F, '保存しました（' + child.manual.length + '件）');
+          await applyRecords(child).catch(e => showMsgs([[errText(e), 'errors']])); // 保存は済んでいるので、保存の失敗とは分ける
+        }
+      } catch (e) {
+        // 直している途中なら、次の保存にまかせる
+        if (!F.dirty) { F.dirty = F.bad = true; recState(F, '保存していません。' + (e && e.message ? e.message : e), true); }
+      }
+      F.running = null;
+      if (F.dirty && !F.bad) { clearTimeout(F.timer); F.timer = setTimeout(() => saveRecords(F), SAVE_WAIT); }
+    })();
+    return F.running;
+  }
+  /** 入力の途中の分も含めて保存を終わらせる。保存できない入力が残れば false */
+  async function flushRecords() {
+    const list = [...recForms.values()];
+    await Promise.all(list.map(async F => { do { await saveRecords(F); } while (F.dirty && !F.bad); }));
+    return !list.some(F => F.dirty);
+  }
+  /** 保存した節目で、その園児の表面と裏面を組み直す（入力欄はそのまま） */
+  async function applyRecords(child) {
+    const row = data.rows.find(r => r.child_id === child.child_id);
+    if (row) row.months = child.points.length;
+    if (!pages) return;
+    pages.children = pages.children.map(c => (c.child_id === child.child_id ? child : c));
+    await drawing;
+    const s = sheets.find(x => x.child.child_id === child.child_id);
+    if (!s || step !== 'pages') return;
+    const front = buildFront(child, fieldValues()), back = buildBack(child);
+    await loadFonts(front.sheet.textContent + back.sheet.textContent + '0123456789.+−±歳か月年〜cmkg');
+    if (!sheets.includes(s) || step !== 'pages') return;
+    s.front.sheet.replaceWith(front.sheet);
+    s.back.sheet.replaceWith(back.sheet);
+    Object.assign(s, { child, front, back });
+    s.backOk = fitBack(back);
+    s.ok = fitFront(front) && s.backOk;
+    refresh();
     showPageMsgs();
   }
 
@@ -703,7 +817,7 @@
       over.length ? ['紙面に入りきらない園児がいます。メッセージやタイトルを短くしてください: ' + over.slice(0, 5).map(s => label(s.child)).join('、') + (over.length > 5 ? ' ほか' : ''), 'errors'] : null,
       notes.length ? ['確認してください（このまま印刷もできます）\n' + notes.slice(0, 5).join('\n') + (notes.length > 5 ? '\nほか ' + (notes.length - 5) + '名' : ''), 'warnings'] : null,
       fontsOk ? null : ['紙面用の書体を読み込めなかったため、パソコンの書体で表示しています。', 'warnings'],
-      ['写真はこの画面の中だけで使い、どこにも保存・送信しません。画面を閉じると消えるので、印刷まで続けて行ってください。\n1人につき表面・裏面の2ページです。印刷画面で「両面印刷」を選び、「長辺を綴じる」にしてください（用紙は A4、余白と倍率は既定のまま）。', ''],
+      ['節目の記録は、入力すると自動で保存します。写真と、タイトル・メッセージなどの変更は保存しないので、印刷まで続けて行ってください。\n1人につき表面・裏面の2ページです。印刷画面で「両面印刷」を選び、「長辺を綴じる」にしてください（用紙は A4、余白と倍率は既定のまま）。', ''],
     ]);
     $('printBtn').disabled = over.length > 0;
   }
@@ -747,25 +861,40 @@
     if ($('hasRec').checked) data.rows.forEach(r => { if (!r.months) selected.delete(r.child_id); });
     renderList();
   });
+  const unsaved = () => showMsgs([['保存していない節目の記録があります。赤い字の案内を見て直すか、その行を消してください。', 'errors']]);
   $('allBtn').addEventListener('click', () => { visibleRows().forEach(r => selected.add(r.child_id)); renderList(); });
   $('clearBtn').addEventListener('click', () => { selected.clear(); renderList(); });
   $('nextBtn').addEventListener('click', openPages);
-  $('dropNoneBtn').addEventListener('click', () => {
+  $('dropNoneBtn').addEventListener('click', async () => {
+    if (!await flushRecords()) { unsaved(); return; } // 入力したばかりの園児を外さない
     pages.children.filter(c => !c.points.length).forEach(c => selected.delete(c.child_id));
     pages.children = pages.children.filter(c => c.points.length);
     refresh();
     renderPages();
   });
-  $('backBtn').addEventListener('click', () => { clearTimeout(timer); $('pages').textContent = ''; step = 'list'; renderList(); showMsgs([listNote()]); });
+  $('backBtn').addEventListener('click', async () => {
+    if (!await flushRecords()) { unsaved(); return; }
+    recForms.clear();
+    clearTimeout(timer); $('pages').textContent = ''; step = 'list'; renderList(); showMsgs([listNote()]);
+  });
   Object.keys(FIELDS).forEach(k => $(FIELDS[k]).addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(renderPages, 250); }));
   $('printBtn').addEventListener('click', async () => {
+    if (!await flushRecords()) { unsaved(); return; }
     if (timer) renderPages(); // 入力した直後でも、最後の文字まで紙面に入れてから印刷する
     await drawing;
     // 写真が画面に出きってから印刷する（出る前だと白く抜けることがあるため）
     await Promise.all([...document.querySelectorAll('.left img')].map(i => i.decode().catch(() => {})));
     if (step === 'pages' && !$('printBtn').disabled) window.print();
   });
-  $('closeBtn').addEventListener('click', () => google.script.host.close());
+  let closing = false;
+  $('closeBtn').addEventListener('click', async () => {
+    if (!await flushRecords() && !closing) {
+      closing = true;
+      showMsgs([['保存していない節目の記録があります。もう一度「閉じる」を押すと、その入力を捨てて閉じます。', 'errors']]);
+      return;
+    }
+    google.script.host.close();
+  });
   load();
 </script>
 </body>
