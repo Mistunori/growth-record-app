@@ -119,8 +119,8 @@
   .ms th { font-size: 3mm; color: var(--sub); padding-top: 0; padding-bottom: 1.2mm; border-bottom: .2mm solid var(--ink); }
   .ms td:first-child, .ms th:first-child { text-align: left; padding-left: 0; white-space: normal; }
   .ms td:first-child:not([colspan]) { width: 27mm; }
-  .ms td.at:not(:first-child) { font-family: var(--gothic); font-size: 3.7mm; text-align: left; padding-left: 0; }
-  .ms td.cls { white-space: normal; }
+  .ms .cls { text-align: left; padding-left: 0; white-space: normal; }
+  .ms td.cls:not(:first-child) { font-family: var(--gothic); font-size: 3.7mm; }
   .ms td:last-child, .ms th:last-child { padding-right: 0; }
   .ms small { font-size: 3mm; color: var(--sub); margin-left: 3mm; }
   .ms td.none:not(:first-child) { font-family: var(--gothic); font-size: 3.1mm; font-weight: 400; color: var(--sub); }
@@ -388,17 +388,16 @@
     const row = (cells, cls, tag) => { const tr = el('tr', null, cls); cells.forEach(c => tr.appendChild(c instanceof Node ? c : el(tag || 'td', c))); t.appendChild(tr); };
     const hasAge = child.points.some(p => p.age !== null);
     const only = child.milestones.length === 1;
-    // 年度とクラス名は、どの行でも同じ列・同じ文字でそろえる
+    // クラス名は、どの行でも同じ列・同じ文字でそろえる。1つも分からない園児では列ごと出さない
     const hasClass = child.milestones.some(m => m.fyClass);
-    const at = m => [el('td', m.fy + '年度', 'at')].concat(hasClass ? [el('td', m.fyClass || '', 'at cls')] : []);
-    row([''].concat(hasClass ? ['', ''] : [''], '年月', hasAge ? ['年齢'] : [], ['h', 'w'].map(k => METRICS[k].label + ' ' + METRICS[k].unit)), '', 'th');
+    row([''].concat(hasClass ? [el('th', 'クラス', 'cls')] : [], '年月', hasAge ? ['年齢'] : [], ['h', 'w'].map(k => METRICS[k].label + ' ' + METRICS[k].unit)), '', 'th');
     child.milestones.forEach(m => {
       const head = m.kind === 'fy' ? '' : only ? '記録' : KIND[m.kind];
-      row([head].concat(at(m), ymText(m.ym), hasAge ? [ageText(m.age)] : [],
+      row([head].concat(hasClass ? [el('td', m.fyClass, 'cls')] : [], ymText(m.ym), hasAge ? [ageText(m.age)] : [],
         ['h', 'w'].map(k => m[k] === null ? el('td', '記録なし', 'none') : el('td', m[k].toFixed(1), 'num'))), '');
     });
     if (only) return t;
-    const head = el('td', 'この間の成長'); head.colSpan = 3 + (hasClass ? 1 : 0) + (hasAge ? 1 : 0);
+    const head = el('td', 'この間の成長'); head.colSpan = 2 + (hasClass ? 1 : 0) + (hasAge ? 1 : 0);
     row([head].concat(['h', 'w'].map(k => {
       const g = child.growth[k];
       if (!g) return el('td', '—', 'none');
