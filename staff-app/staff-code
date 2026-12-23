@@ -30,9 +30,9 @@ const STATUS_GRADUATED = '卒園';
 /************ 入力チェックの基準（本体の measure-check-code の MEASURE_RULES と同じ値にする） ************/
 const MEASURE_RULES = {
   range: { h: [35, 140], w: [1.5, 40] },
-  heightDrop: 1.0,
-  rise: { h: 2.0, w: 2.0 },
-  weightDrop: 2.0,
+  heightDrop: 0.1,
+  rise: { h: 1.5, w: 1.5 },
+  weightDrop: 1.5,
   infantMonths: 12,
   fallbackGrowth: { h: 0.6, w: 0.2 },
   bandFactor: 1.5,
