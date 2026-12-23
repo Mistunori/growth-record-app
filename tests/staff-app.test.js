@@ -146,16 +146,19 @@ const item = (o = {}) => Object.assign({ id: 'a', cid: '1', ym: NOW, k: 'h', v: 
 {
   const e = world();
   const main = new Function('PropertiesService', 'SpreadsheetApp', SRC + '\nreturn { MEASURE_RULES, GROWTH_REF, AGE_NODES, INPUT_SHEET_EXCLUDE_PATTERNS, checkMeasureRow_ };')({}, {});
-  assert.deepStrictEqual(e.MEASURE_RULES, main.MEASURE_RULES);
+  // 身長の減少だけは、入力画面を細かく、シートのチェックをゆるくしている
+  assert.deepStrictEqual([e.MEASURE_RULES.heightDrop, main.MEASURE_RULES.heightDrop], [0.1, 0.5]);
+  assert.deepStrictEqual({ ...e.MEASURE_RULES, heightDrop: 0.5 }, main.MEASURE_RULES);
   assert.deepStrictEqual(e.GROWTH_REF, main.GROWTH_REF);
   assert.deepStrictEqual(e.AGE_NODES, main.AGE_NODES);
   assert(main.INPUT_SHEET_EXCLUDE_PATTERNS.every(re => CODE.includes(String(re))));
 
   const src = HTML.match(/\/\* CHECK-BEGIN \*\/([\s\S]*)\/\* CHECK-END \*\//)[1];
-  const ui = new Function('RULES', 'REF', 'NODES', 'L', 'U', src + '\nreturn { check, parse, fmt };')(e.MEASURE_RULES, e.GROWTH_REF, e.AGE_NODES, { h: '身長', w: '体重' }, { h: 'cm', w: 'kg' });
+  const make = rules => new Function('RULES', 'REF', 'NODES', 'L', 'U', src + '\nreturn { check, parse, fmt };')(rules, e.GROWTH_REF, e.AGE_NODES, { h: '身長', w: '体重' }, { h: 'cm', w: 'kg' });
+  const ui = make(e.MEASURE_RULES), same = make(main.MEASURE_RULES); // 判定の式は、同じ基準を渡して比べる
   let n = 0, hit = 0;
   for (const birthday of ['2026-02-03', '2025-06-20', '2024-05-05', '2021-04-02', null]) for (const gender of ['male', 'female', null])
-    for (const gap of [1, 2, 6]) for (const h0 of [55, 70, 82, 95, 108]) for (const dh of [-1.1, -1, -0.9, 0.5, 1.9, 2, 2.5, 3.2, 5, 12]) for (const dw of [-2, -1.9, 0.3, 1.9, 2, 2.6, 6]) {
+    for (const gap of [1, 2, 6]) for (const h0 of [55, 70, 82, 95, 108]) for (const dh of [-1.1, -0.5, -0.4, 0, 0.5, 1.9, 2, 2.5, 3.2, 5, 12]) for (const dw of [-2, -1.9, 0.3, 1.9, 2, 2.6, 6]) {
       const to = '2026-12', t = 2026 * 12 + 11 - gap, from = Math.floor(t / 12) + '-' + pad(t % 12 + 1);
       const h1 = Math.round((h0 + dh) * 10) / 10, w0 = Math.round((h0 - 40) * 2.6) / 10 + 2, w1 = Math.round((w0 + dw) * 10) / 10;
       const row = { cid: '1', name: 'x', cls: 'c', sheet: B, rowNum: 2, values: [h0, w0, h1, w1], months: [{ ym: from, hCol: 0, wCol: 1 }, { ym: to, hCol: 2, wCol: 3 }] };
@@ -163,7 +166,7 @@ const item = (o = {}) => Object.assign({ id: 'a', cid: '1', ym: NOW, k: 'h', v: 
       const c = { birthday, gender, prev: { h: [[from, h0]], w: [[from, w0]] } };
       [['h', h1], ['w', w1]].forEach(([k, v]) => {
         const w = want.find(x => x.metric === k), codes = w ? w.key.split('|')[3].split('+') : [];
-        assert.deepStrictEqual(ui.check(c, k, v, to).codes, codes, JSON.stringify({ birthday, gender, from, h0, w0, k, v }));
+        assert.deepStrictEqual(same.check(c, k, v, to).codes, codes, JSON.stringify({ birthday, gender, from, h0, w0, k, v }));
         n++; if (codes.length) hit++;
       });
     }
@@ -173,6 +176,7 @@ const item = (o = {}) => Object.assign({ id: 'a', cid: '1', ym: NOW, k: 'h', v: 
   assert.deepStrictEqual(['148', '14.8', '14', '85', '14.85'].map(s => ui.parse(s, 'w')), [14.8, 14.8, 14, 8.5, 14.85]);
   assert.deepStrictEqual([98, 98.5, 14.85, 0.3].map(ui.fmt), ['98.0', '98.5', '14.85', '0.3']);
   const c = { birthday: '2021-04-02', gender: 'male', prev: { h: [[P1, 108.1]], w: [[P1, 18]] } };
+  assert.deepStrictEqual([ui.check(c, 'h', 108.1, NOW).codes, ui.check(c, 'h', 108, NOW).codes], [[], ['drop']]);
   assert.strictEqual(ui.check(c, 'h', 10.8, NOW).fix, 108);
   assert.match(ui.check({ ...c, prev: { h: [[P1, 100]], w: [[P1, 33]] } }, 'h', 33.5, NOW).out[0], /体重の値/);
 }

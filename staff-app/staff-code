@@ -27,10 +27,10 @@ const INPUT_SHEET_EXCLUDE_PATTERNS = [/のコピー/, /^Copy of /i, /\(\d+\)\s*$
 const COL_STATUS = '在園／卒園';
 const STATUS_GRADUATED = '卒園';
 
-/************ 入力チェックの基準（本体の measure-check-code の MEASURE_RULES と同じ値にする） ************/
+/************ 入力チェックの基準（本体の measure-check-code の MEASURE_RULES と同じ値にする。heightDrop だけは別） ************/
 const MEASURE_RULES = {
   range: { h: [35, 140], w: [1.5, 40] },
-  heightDrop: 0.1,
+  heightDrop: 0.1, // その場で測り直せるので、本体（0.5）より細かく知らせる
   rise: { h: 1.5, w: 1.5 },
   weightDrop: 1.5,
   infantMonths: 12,

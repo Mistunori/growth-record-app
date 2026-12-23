@@ -41,4 +41,4 @@
 - 1台の端末のブラウザに複数の Google アカウントでログインしていると、開けないことがあります。クラスのアカウントだけにするか、アカウントごとにブラウザを分けてください。
 
 ## 判定の基準を変えるとき
-`measure-check-code` の `MEASURE_RULES` と `staff-code` の `MEASURE_RULES` を同じ値にします。`node tests/staff-app.test.js` は、2つがずれていると失敗します。
+`measure-check-code` の `MEASURE_RULES` と `staff-code` の `MEASURE_RULES` を同じ値にします。身長の減少（`heightDrop`）だけは、入力画面が 0.1、シートのチェックが 0.5 です。`node tests/staff-app.test.js` は、この1項目のほかに違いがあると失敗します。

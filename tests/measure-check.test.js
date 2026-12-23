@@ -41,9 +41,9 @@ assert.deepStrictEqual(codes({ '2025-04': [94.3, 13.8], '2025-05': [94.9, 14], '
   assert.deepStrictEqual(codes({ '2025-04': [0, 13.8] }), ['2025-04/h/range']);
 }
 
-// ---- 身長の減少は 0.1cm 以上 ----
-assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [94.3, 14] }), []);
-assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [94.2, 14] }), ['2025-05/h/drop']);
+// ---- 身長の減少は 0.5cm 以上 ----
+assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [93.9, 14] }), []);
+assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [93.8, 14] }), ['2025-05/h/drop']);
 
 // ---- 急な変化: 満1歳以上の1か月は ちょうど +1.5cm / ±1.5kg から ----
 assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [95.7, 15.4] }), []);
