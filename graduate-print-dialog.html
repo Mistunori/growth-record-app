@@ -60,6 +60,7 @@
   .photos .line b { flex: 1; }
   .drop { border: 1px dashed #9dbfac; border-radius: 6px; margin-top: 6px; padding: 8px; display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; min-height: 40px; color: #777; font-size: 12px; }
   .drop.over { background: #e8f0ec; }
+  .photos .hint { margin-top: 6px; font-size: 12px; line-height: 1.5; color: #777; }
   .thumb { text-align: center; cursor: move; border: 2px solid transparent; border-radius: 4px; padding: 2px; }
   .thumb.to { border-color: #378add; }
   .thumb .no { display: flex; justify-content: center; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 11px; color: #5a7a6a; }
@@ -85,7 +86,14 @@
   .period { font-family: var(--latin); font-variant-numeric: lining-nums; font-size: 4.3mm; letter-spacing: .05em; }
   .headline, .sign { display: flex; justify-content: space-between; align-items: baseline; gap: 6mm; }
   .headline { margin-bottom: 4mm; }
-  .left img { display: block; flex: none; }
+  .frame { position: relative; flex: none; overflow: hidden; cursor: move; }
+  .frame.fixed { cursor: default; }
+  .frame img { position: absolute; display: block; max-width: none; user-select: none; }
+  .frame .tools { position: absolute; left: 0; right: 0; bottom: 6px; display: flex; justify-content: center; gap: 4px; opacity: 0; }
+  .frame:hover .tools, .frame:focus-within .tools { opacity: 1; }
+  .frame .tools button { font-size: 11px; padding: 3px 7px; box-shadow: 0 1px 3px rgba(0,0,0,.35); }
+  .frame .tools button:disabled { color: #aaa; }
+  @media (hover: none) { .frame .tools { opacity: 1; } }
   .left .group, .left .subs { display: flex; align-items: flex-start; }
   .info { display: grid; grid-template-columns: 64mm 1fr; column-gap: 9mm; padding: 8mm 0; }
   .info:last-child { padding-bottom: 0; }
@@ -138,6 +146,7 @@
   @media print {
     html, body { background: #fff; }
     .noprint { display: none !important; }
+    .frame { outline: none; }
     .sheet { margin: 0; box-shadow: none; break-inside: avoid; break-after: page; }
     .sheet:last-child { break-after: auto; } /* 全員の最後のページだけ。余分な白紙を出さない */
   }
@@ -200,6 +209,9 @@
   const CHART_MIN = 48, CHART_MAX = 100; // グラフ1つの高さ（mm）。裏面の余白に合わせてこの間で決める
   const PHOTO_MAX = 4;                  // 1人の写真の枚数。先頭がメイン
   const PHOTO_PX = 2200;                // 写真の長辺。A4 の幅いっぱいでも粗くならず、人数が多くても重くならない大きさ
+  const PHOTO_ZOOM = 2.5;               // 紙面で写真を拡大できる倍率
+  // 写真の初めの見せ方。顔は写真の上寄りにあることが多いので、縦を切り取るときは中央より少し上を残す
+  const PHOTO_VIEW = { cx: .5, cy: .42, z: 1, whole: false };
   const PHOTO_MIN_H = 70;               // 写真の場所として最低限とる高さ（mm）。足りなければメッセージの文字を小さくする
   const FONTS = ['400 16px "Cormorant Garamond"', '500 16px "Cormorant Garamond"', '600 16px "Cormorant Garamond"', '400 16px "Zen Kaku Gothic New"', '500 16px "Zen Kaku Gothic New"'];
   let data = null;             // { defaults, logUpdatedAt, rows }
@@ -538,59 +550,98 @@
     return free >= (n ? PHOTO_MIN_H : 0);
   }
   /**
-   * 写真を切り取らずに並べる（顔が切れないように、縦横比はそのまま）。
-   * 「メインの下に横一列」と「メインの右に縦一列」を大きさを変えながら試し、全体がいちばん大きく見える並べ方を選ぶ。
-   * 氏名とメッセージはメインのすぐ下に置く。
+   * 写真を枠に入れて並べる。枠からはみ出す分は切り取る（位置と大きさは、紙面の上で写真ごとに直せる）。
+   * 「メインの下に横一列」と「メインの右に縦一列」を大きさを変えながら試し、大きく見えて、切り取る部分が少ない並べ方を選ぶ。
+   * サブの枠はどれも同じ大きさで、紙面の幅（縦一列なら高さ）いっぱいに並べる。氏名とメッセージはメインのすぐ下に置く。
    */
   function placePhotos(s, W, full) {
-    const list = s.list, gap = 4, infoH = sizeOf(s, s.info).h;
+    const list = s.list, gap = 4, n = list.length - 1;
     // 氏名の下に写真が続くときは、氏名の下の余白（8mm）が増える
-    const H = full - infoH - (list.length > 1 ? 8 : 0), a = list.map(p => p.w / p.h), n = list.length - 1;
-    const sum = (arr, fn) => arr.reduce((t, v) => t + fn(v), 0);
+    const H = full - sizeOf(s, s.info).h - (n ? 8 : 0), a = list.map(p => p.w / p.h);
+    const limit = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
     let best = null;
-    const consider = (dir, main, subs) => {
-      if (main.w <= 0 || main.h <= 0 || subs.some(p => p.w < 12 || p.h < 12)) return;
-      const area1 = main.w * main.h, big = Math.max(0, ...subs.map(p => p.w * p.h));
-      if (area1 < big * 2) return; // メインがいちばん目立つように
-      // 面積の平方根（見た目の大きさ）を足して比べる。面積そのものだと、サブが小さくなりすぎる
-      let score = Math.sqrt(area1) + sum(subs, p => Math.sqrt(p.w * p.h));
-      // メインの下に並べるときは、メインが紙面の幅いっぱいになる大きさを優先する
-      if (dir === 'column' && main.w > W - 1) score *= 1.15;
-      if (!best || score > best.score) best = { dir, main, subs, score };
+    const consider = (dir, main, sub) => {
+      if (Math.min(main.w, main.h, sub.w, sub.h) < 12 || main.w * main.h < sub.w * sub.h * 1.8) return; // メインがいちばん目立つように
+      // 見た目の大きさ（面積の平方根）に、切り取らずに残る割合を掛けて比べる
+      const look = (f, r) => { const keep = Math.min(r / (f.w / f.h), f.w / f.h / r); return Math.sqrt(f.w * f.h) * keep; };
+      const score = look(main, a[0]) * 1.5 + a.slice(1).reduce((t, r) => t + look(sub, r), 0) * (n === 1 ? 2 : 1); // サブが1枚だけだと小さくなりがちなので、重みを上げる
+      if (!best || score > best.score) best = { dir, main, sub, score };
     };
-    const fitMain = (w, h) => { const m = Math.min(w, h * a[0]); return { w: m, h: m / a[0] }; };
-    if (!n) best = { dir: 'column', main: fitMain(W, H), subs: [] };
+    if (!n) { const w = Math.min(W, H * a[0]); best = { dir: 'column', main: { w, h: w / a[0] } }; }
     else {
-      const rest = a.slice(1);
-      for (let t = .12; t <= .5; t += .01) {
-        const h = Math.min(H * t, (W - gap * (n - 1)) / sum(rest, x => x));
-        consider('column', fitMain(W, H - h), rest.map(x => ({ w: h * x, h })));
-        const w = Math.min(W * t, (H - gap * (n - 1)) / sum(rest, x => 1 / x));
-        consider('row', fitMain(W - gap - w, H), rest.map(x => ({ w, h: w / x })));
+      // サブが1枚だけのときは、幅（高さ）いっぱいに伸ばさず、写真に近い形の枠にする
+      const one = limit(a[1], .7, 1.6);
+      for (let t = .2; t <= .5; t += .01) {
+        const h = H * t, w = Math.min((W - gap * (n - 1)) / n, n === 1 ? h * one : W);
+        consider('column', { w: W, h: Math.min(H - h, W / limit(a[0], .1, 2.2)) }, { w, h });
+        const sw = W * t, sh = Math.min((H - gap * (n - 1)) / n, n === 1 ? sw / one : H);
+        const mw = W - gap - sw;
+        consider('row', { w: mw, h: n === 1 ? Math.min(H, mw / limit(a[0], .5, 10)) : H }, { w: sw, h: sh });
       }
-      // 極端に細長い写真でどちらにも決まらないときは、同じ高さで横一列に並べる
-      if (!best) { const h = Math.min(H, (W - gap * n) / sum(a, x => x)); best = { dir: 'row', line: true, main: { w: h * a[0], h }, subs: rest.map(x => ({ w: h * x, h })) }; }
+      // どちらにも決まらないほど場所が狭いときは、同じ大きさで横一列に並べる
+      if (!best) { const f = { w: (W - gap * n) / (n + 1), h: Math.min(H, (W - gap * n) / (n + 1)) }; best = { dir: 'row', line: true, main: f, sub: f }; }
     }
-    const img = (p, size) => {
-      const e = el('img');
-      e.src = p.url;
-      e.alt = '';
-      e.style.width = size.w.toFixed(2) + 'mm';
-      e.style.height = size.h.toFixed(2) + 'mm';
-      return e;
-    };
     const group = el('div', null, 'group'), subs = el('div', null, 'subs');
     const below = best.dir === 'column';
     group.style.gap = subs.style.gap = gap + 'mm';
-    // 間が空きすぎないなら、下の列も左右の端をそろえる
-    if (below && (W - sum(best.subs, p => p.w)) / Math.max(1, n - 1) <= 24) subs.style.justifyContent = 'space-between';
     subs.style.flexDirection = below || best.line ? 'row' : 'column';
-    group.appendChild(img(list[0], best.main));
-    best.subs.forEach((size, i) => subs.appendChild(img(list[i + 1], size)));
+    group.appendChild(photoFrame(list[0], best.main));
+    list.slice(1).forEach(p => subs.appendChild(photoFrame(p, best.sub)));
     s.left.textContent = '';
     s.left.appendChild(group);
     s.left.appendChild(s.info);
     if (n) (below ? s.left : group).appendChild(subs);
+  }
+  /**
+   * 写真を入れる枠。p.cx・p.cy は枠の中心に来る写真の位置（0〜1）、p.z は枠いっぱいを 1 とした大きさ、p.whole は切り取らずに全体を出すか。
+   * 写真の情報として持つので、紙面を組み直しても、並べ替えても残る。
+   */
+  function photoFrame(p, size) {
+    const box = el('div', null, 'frame'), im = el('img'), bar = el('div', null, 'tools noprint');
+    box.style.width = size.w.toFixed(2) + 'mm';
+    box.style.height = size.h.toFixed(2) + 'mm';
+    box.tabIndex = 0;
+    im.src = p.url; im.alt = ''; im.draggable = false;
+    let w = 1, h = 1; // 枠の幅・高さを 1 としたときの、写真の幅・高さ
+    const draw = () => {
+      const r = p.w / p.h / (size.w / size.h), k = p.whole ? Math.min(1, 1 / r) : Math.max(1, 1 / r) * p.z;
+      w = r * k; h = k;
+      // 枠に隙間ができない範囲に収める。隙間ができる向き（全体を出すとき）は中央に置く
+      const at = (c, len) => (len <= 1 ? .5 : Math.min(1 - .5 / len, Math.max(.5 / len, c)));
+      if (!p.whole) { p.cx = at(p.cx, w); p.cy = at(p.cy, h); }
+      const x = at(p.cx, w), y = at(p.cy, h);
+      im.style.width = (w * 100).toFixed(3) + '%';
+      im.style.height = (h * 100).toFixed(3) + '%';
+      im.style.left = ((.5 - x * w) * 100).toFixed(3) + '%';
+      im.style.top = ((.5 - y * h) * 100).toFixed(3) + '%';
+      whole.textContent = p.whole ? '枠に合わせる' : '全体を出す';
+      minus.disabled = p.whole || p.z <= 1;
+      plus.disabled = !p.whole && p.z >= PHOTO_ZOOM;
+      box.classList.toggle('fixed', p.whole);
+    };
+    const button = (label, title, fn) => { const b = el('button', label); b.title = title; b.addEventListener('click', () => { fn(); draw(); }); bar.appendChild(b); return b; };
+    const zoom = d => { p.z = p.whole ? 1 : Math.min(PHOTO_ZOOM, Math.max(1, p.z + d)); p.whole = false; };
+    const minus = button('−', '小さくする', () => zoom(-.1)), plus = button('＋', '大きくする', () => zoom(.1));
+    const whole = button('', '切り取らずに写真全体を出すかを切り替える', () => { p.whole = !p.whole; });
+    button('戻す', '位置と大きさを初めに戻す', () => Object.assign(p, PHOTO_VIEW));
+    const pan = (dx, dy) => { if (p.whole) return; p.cx -= dx / w; p.cy -= dy / h; draw(); };
+    let from = null;
+    box.addEventListener('pointerdown', e => { if (e.button || p.whole || bar.contains(e.target)) return; from = [e.clientX, e.clientY]; box.setPointerCapture(e.pointerId); });
+    box.addEventListener('pointermove', e => {
+      if (!from) return;
+      const b = box.getBoundingClientRect();
+      pan((e.clientX - from[0]) / b.width, (e.clientY - from[1]) / b.height);
+      from = [e.clientX, e.clientY];
+    });
+    ['pointerup', 'pointercancel'].forEach(t => box.addEventListener(t, () => { from = null; }));
+    box.addEventListener('keydown', e => {
+      const d = { ArrowLeft: [-.01, 0], ArrowRight: [.01, 0], ArrowUp: [0, -.01], ArrowDown: [0, .01] }[e.key];
+      if (d && e.target === box) { e.preventDefault(); pan(...d); }
+    });
+    box.appendChild(im);
+    box.appendChild(bar);
+    draw();
+    return box;
   }
   /** 余っている高さを、グラフと表の行間に配る。入りきらなければ false */
   function fitBack(s) {
@@ -622,7 +673,7 @@
     bmp.close();
     const blob = await new Promise(ok => canvas.toBlob(ok, 'image/jpeg', .92));
     if (!blob) throw new Error('「' + file.name + '」を読み込めませんでした。');
-    return { url: URL.createObjectURL(blob), w: canvas.width, h: canvas.height };
+    return Object.assign({ url: URL.createObjectURL(blob), w: canvas.width, h: canvas.height }, PHOTO_VIEW);
   }
   /** files を園児の写真に足す。at があれば、その位置の写真と差し替える */
   async function addPhotos(cid, files, at) {
@@ -703,6 +754,7 @@
     drop.addEventListener('dragleave', () => drop.classList.remove('over'));
     drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files.length) addPhotos(cid, e.dataTransfer.files); });
     box.appendChild(drop);
+    if (list.length) box.appendChild(el('div', '写真は、下の紙面の枠に合わせて自動で切り取ります。紙面の写真をドラッグすると位置を、写真に出る「＋」「−」で大きさを直せます。「全体を出す」で切り取りをやめられます。', 'hint'));
     if (message) box.appendChild(el('div', message, 'msg errors'));
     box.appendChild(recordForm(child).box);
     return box;

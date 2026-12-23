@@ -298,7 +298,7 @@ for (const e of [world(), world({ omitLog: true })]) {
   // 1人につき、表面 → 裏面 の順で2ページ
   assert.match(html, /wrap\.appendChild\(s\.panel\); wrap\.appendChild\(s\.front\.sheet\); wrap\.appendChild\(s\.back\.sheet\);/);
   // 紙面で見切れを起こさない。写真はブラウザの中だけで扱い、サーバーを呼ぶのは一覧・紙面データ・節目の保存の3つだけ
-  assert(!/overflow: hidden/.test(html));
+  assert.deepStrictEqual(html.match(/.*overflow: hidden.*/g).map(t => t.trim().split(' ')[0]), ['.frame'], '切り取るのは写真の枠だけ');
   assert.match(html, /URL\.createObjectURL/);
   assert.deepStrictEqual([...html.matchAll(/^\s*\.(getGraduate\w+)\((.*)\);$/gm)].map(m => [m[1], /photo|blob|file/i.test(m[2])]),
     [['getGraduatePrintPages', false], ['getGraduatePrintData', false]]);
