@@ -5,7 +5,7 @@
  * - 書き込むのは「卒園児_節目記録」だけ（印刷画面で手入力した節目の身長・体重・クラス名。初めて保存するときに作る）。入力シート・ログ・園児マスターには書き込まない。
  * - ログに無い年月は、手入力した節目で補う。同じ年月の値が両方にあるときは、ログ（入力シート）を使う。保護者画面には出ない。
  * - 公開関数（末尾 _ なし）はすべて冒頭で requireAdmin_() を通す。画面には token・parent_url・QRコードURL を送らない。
- * - 表面は写真・プロフィール・メッセージ、裏面は成長曲線と年度別の節目。写真は画面の中だけで扱い、サーバーには送らない。年度のクラス名は「所属_年度」から読み、無い年度だけ、手入力したクラス名で補う。
+ * - 表面は写真・プロフィール・メッセージ、裏面は成長曲線と年度別の節目。写真は画面の中だけで扱い、サーバーには送らない。年度のクラス名は「所属_年度」から読む。手入力したクラス名があれば、印刷ではそちらを使う（所属_年度・園児マスターは変えない）。
  * - 数値は保護者画面と同じ「ログ_縦持ち」から読む。入力シートを直したあとは、先に「📋 管理 → 縦持ちログ更新」が必要。
  * - 発育曲線は保護者画面と同じ GROWTH_REF・lookupPercentile_・calcMonthAge_（main-code）を使う。
  * - 卒園処理の前でも印刷できるよう、「卒園」だけでなく在園児も選べる。
@@ -237,27 +237,33 @@ function mergeGradRecords_(log, manual) {
 
 /**
  * 入力欄にあらかじめ出しておく年月。
- * 記録が1つも無い年度の4月（在籍した年度は 所属_年度 から）と、記録はあるのにクラス名が分からない年度の最初の月。
+ * 記録が1つも無い年度の4月（在籍した年度は 所属_年度 から）と、表に出る各年度の最初の月（クラス名を上書きするため）。
  */
 function suggestGradMilestones_(records, classByFy, birthday, milestones, manual) {
   const has = new Set(records.map(r => gradFyOf_(r.ym)));
   const thisMonth = Utilities.formatDate(new Date(), getSS_().getSpreadsheetTimeZone(), 'yyyy-MM-dd').slice(0, 7);
   const empty = [...classByFy.keys()].filter(fy => !has.has(fy)).map(fy => `${fy}-04`)
     .filter(ym => ym <= thisMonth && (!birthday || ym >= birthday.slice(0, 7)));
-  const typed = new Set(manual.map(r => gradFyOf_(r.ym))); // 手入力の行がある年度は、その行でクラス名を入れられる
-  const noClass = new Map();
-  milestones.forEach(m => { if (!m.fyClass && !typed.has(m.fy) && !noClass.has(m.fy)) noClass.set(m.fy, m.ym); });
-  return [...new Set(empty.concat([...noClass.values()]))].sort();
+  const seen = new Set(manual.map(r => gradFyOf_(r.ym))); // 手入力の行がある年度は、その行でクラス名を入れられる
+  const shown = milestones.filter(m => !seen.has(m.fy) && seen.add(m.fy)).map(m => m.ym);
+  return [...new Set(empty.concat(shown))].sort();
 }
 
-/** 年月 → クラス名。所属_年度 を優先し、無い年度は手入力から（同じ年月の行、無ければ同じ年度の行） */
-function gradClassOf_(classByFy, manual) {
+/** 年度の手入力のクラス名。ym と同じ年月の行、無ければ同じ年度の行から。無ければ空文字 */
+function gradTypedClass_(manual, fy, ym) {
   const typed = manual.filter(r => r.cls);
-  return ym => {
-    const fy = gradFyOf_(ym);
-    const r = typed.find(x => x.ym === ym) || typed.find(x => gradFyOf_(x.ym) === fy);
-    return classByFy.get(fy) || (r ? r.cls : '');
-  };
+  const r = typed.find(x => x.ym === ym) || typed.find(x => gradFyOf_(x.ym) === fy);
+  return r ? r.cls : '';
+}
+
+/**
+ * 表面と裏面の見出しに出すクラス名の上書き。無ければ空文字（園児マスターのクラス名を使う）。
+ * 園児マスターのクラス名は、在園児なら今年度、卒園児なら最後にいた年度のもの。その年度に手入力があるときだけ上書きする。
+ */
+function gradTypedHeadClass_(row, records, manual, classByFy) {
+  const now = gradFyOf_(Utilities.formatDate(new Date(), getSS_().getSpreadsheetTimeZone(), 'yyyy-MM-dd').slice(0, 7));
+  const fys = [...classByFy.keys(), ...records.map(r => gradFyOf_(r.ym))].filter(fy => fy <= now);
+  return gradTypedClass_(manual, row.graduated && fys.length ? Math.max(...fys) : now);
 }
 
 function gradFyOf_(ym) { const [y, m] = ym.split('-').map(Number); return m >= 4 ? y : y - 1; }
@@ -277,11 +283,12 @@ function buildGradPrintChild_(row, logRecords, typed, classByFy) {
   else if (!row.gender) notes.push('性別が無いため、標準の帯は出ません');
 
   const points = records.map(r => Object.assign({ ym: r.ym, age: useAge ? calcMonthAge_(birthday, r.ym) : null, h: r.h, w: r.w }, r.manual ? { manual: true } : {}));
-  const milestones = gradPrintMilestones_(points, gradClassOf_(classByFy, manual));
+  const milestones = gradPrintMilestones_(points, classByFy, manual);
   return {
     child_id: row.cid,
     name: String(row.name).replace(/[\u200B-\u200F\uFEFF]/g, '').replace(/\s+/g, ' ').trim(),
     class: row.cls,
+    typedClass: gradTypedHeadClass_(row, records, manual, classByFy),
     birthday,
     gender: row.gender,
     points,
@@ -297,14 +304,18 @@ function buildGradPrintChild_(row, logRecords, typed, classByFy) {
 
 /**
  * 表に出す記録。最初の記録 → 各年度の最初の記録 → 最後の記録。どれにも、その年度（fy）とクラス名（fyClass）を付ける。
+ * クラス名が手入力のものなら typed: true も付ける（画面で末尾の数字を外さず、入力どおりに出すため）。
  * 年度内では、身長と体重がそろった最初の月を優先する。最初・最後の記録と同じ月になる年度の行は出さない。
  * 手入力した節目は、出したくて入れたものなので、同じ年度に2つあっても全部出す。
  */
-function gradPrintMilestones_(points, classOf) {
+function gradPrintMilestones_(points, classByFy, manual) {
   if (!points.length) return [];
   const first = points[0], last = points[points.length - 1];
   const fyOf = p => gradFyOf_(p.ym);
-  const entry = (kind, p) => Object.assign({ kind, fy: fyOf(p), fyClass: classOf(p.ym) }, p);
+  const entry = (kind, p) => {
+    const fy = fyOf(p), typed = gradTypedClass_(manual, fy, p.ym);
+    return Object.assign({ kind, fy, fyClass: typed || classByFy.get(fy) || '' }, typed ? { typed: true } : {}, p);
+  };
   const out = [entry('first', first)];
   if (first === last) return out;
   const byFy = new Map();
