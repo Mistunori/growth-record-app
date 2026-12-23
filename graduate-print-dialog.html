@@ -384,13 +384,13 @@
         ['h', 'w'].map(k => m[k] === null ? el('td', '記録なし', 'none') : el('td', m[k].toFixed(1), 'num'))), '');
     });
     if (only) return t;
-    const head = el('td', 'この間の伸び'); head.colSpan = 3 + (hasClass ? 1 : 0) + (hasAge ? 1 : 0);
+    const head = el('td', 'この間の成長'); head.colSpan = 3 + (hasClass ? 1 : 0) + (hasAge ? 1 : 0);
     row([head].concat(['h', 'w'].map(k => {
       const g = child.growth[k];
       if (!g) return el('td', '—', 'none');
       const td = el('td', signed(g.diff));
       td.appendChild(el('small', METRICS[k].unit, 'unit'));
-      // 片方だけ記録の期間が違うときは、どの期間の伸びかを添える
+      // 片方だけ記録の期間が違うときは、どの期間の成長かを添える
       if (g.from !== child.period.from || g.to !== child.period.to) td.appendChild(el('small', ymText(g.from) + '〜' + ymText(g.to), 'span'));
       return td;
     })), 'grow');
