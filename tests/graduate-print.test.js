@@ -23,7 +23,7 @@ function world({ email, log = {}, omitLog, master, belongs, manual } = {}) {
     ])],
     'ログ_縦持ち': [['child_id', 'ym', 'height', 'weight'], ...Object.keys(log).flatMap(c => log[c].map(r => [c, ...r]))],
   };
-  if (manual) sheets['卒園児_節目記録'] = [MH, ...manual];
+  if (manual) sheets['卒園児_節目記録'] = [[...MH], ...manual];
   if (belongs) sheets['所属_年度'] = [['child_id', 'fy', 'class'], ...belongs];
   if (omitLog) delete sheets['ログ_縦持ち'];
   return makeEnv({ email: email === undefined ? 'owner@example.com' : email, sheets });
@@ -190,7 +190,7 @@ for (const e of [world(), world({ omitLog: true })]) {
   const G = () => e.sheets['卒園児_節目記録'].grid.map(r => r.slice(0, 4));
   assert.deepStrictEqual(G(), [MH.slice(0, 4), ['002', '2024-04', 98, 15], ['1', '2022-04', 82, 11], ['1', '2023-04', '', 13], ['1', '2026-07', 99, 19.8]]);
   assert.deepStrictEqual([...new Set(e.writes.map(w => w[0]))], ['卒園児_節目記録'], 'ほかのシートには書かない');
-  assert(e.sheets['卒園児_節目記録'].formats.every(f => f[1] === 1 && f[3] === 2 && f[4] === '@'));
+  assert(e.sheets['卒園児_節目記録'].formats.every(f => ((f[1] === 1 && f[3] === 2) || f[1] === 6) && f[4] === '@'));
   assert(!/tok1|qr\.example|exec/.test(JSON.stringify(c)));
 
   // 開き直しても続きから。減らした分は空になり、ほかの園児の行は残る
@@ -217,7 +217,9 @@ for (const e of [world(), world({ omitLog: true })]) {
   ng([{ ym: '2022-04', h: 85, w: 'abc' }], /体重は/);
   ng([{ ym: '', h: 85, w: 11 }], /年月を入れて/);
   ng([{ ym: '2022-13', h: 85, w: 11 }], /年月を入れて/);
-  ng([{ ym: '2022-04' }], /身長か体重/);
+  ng([{ ym: '2022-04' }], /身長・体重・クラス名のどれか/);
+  ng([{ ym: '2022-04', cls: 'あ'.repeat(21) }], /クラス名は 20 文字/);
+  ng([{ ym: '2022-04', h: 85, cls: '=A1' }], /先頭に記号/);
   ng([{ ym: '2020-04', h: 50 }], /生年月日より前/);
   ng([{ ym: '2099-04', h: 50 }], /まだ来ていない/);
   ng([{ ym: '2022-04', h: 85 }, { ym: '2022-04', w: 11 }], /同じ年月/);
@@ -226,6 +228,44 @@ for (const e of [world(), world({ omitLog: true })]) {
   assert.throws(() => e.saveGraduateMilestones('999', []), /999 がありません/);
   assert.throws(() => e.saveGraduateMilestones('', []), /正しくありません/);
   assert.strictEqual(JSON.stringify(e.sheets['卒園児_節目記録'].grid), before);
+}
+
+// ---- 節目のクラス名の手入力 ----
+{
+  // class 列ができる前のシート（5列）。右に列が増えるだけで、保存済みの節目はずれない
+  const log = { 1: [['2026-01', 110, 18], ['2026-04', 112, 19]] };
+  const e = world({ log, belongs: [['1', 2026, 'オリーブ1']], manual: [['2', '2024-04', 98, 15, 'x'], ['1', '2022-04', 82, 11, 'y']] });
+  const G = () => e.sheets['卒園児_節目記録'].grid.map(r => [0, 1, 2, 3, 5].map(i => (r[i] === undefined ? '' : r[i])));
+  const c0 = child(e, '1');
+  assert.deepStrictEqual(c0.manual, [{ ym: '2022-04', h: 82, w: 11, cls: '' }]);
+  assert.deepStrictEqual(c0.classes, { 2026: 'オリーブ1' });
+  assert.deepStrictEqual(c0.suggest, ['2026-01'], '記録はあるがクラス名が無い年度を出す');
+  assert.strictEqual(e.writes.length, 0, '見るだけでは列を足さない');
+
+  // クラス名だけの行は、紙面の記録には数えない。所属_年度 にある年度は 所属_年度 を使う
+  const rows = [{ ym: '2022-04', h: 82, w: 11, cls: ' ひよこ ' }, { ym: '2022-10', h: 86, w: 12, cls: '' }, { ym: '2025-04', h: '', w: '', cls: 'ラベンダー' }, { ym: '2026-04', h: '', w: '', cls: '別の名前' }];
+  const c = e.saveGraduateMilestones('1', rows);
+  assert.deepStrictEqual(c.milestones.map(m => [m.ym, m.fyClass]), [['2022-04', 'ひよこ'], ['2022-10', 'ひよこ'], ['2026-01', 'ラベンダー'], ['2026-04', 'オリーブ1']]);
+  assert.deepStrictEqual([c.points.length, c.suggest], [4, []]);
+  assert.deepStrictEqual(G(), [['child_id', 'ym', 'height', 'weight', 'class'], ['2', '2024-04', 98, 15, ''], ['1', '2022-04', 82, 11, 'ひよこ'],
+    ['1', '2022-10', 86, 12, ''], ['1', '2025-04', '', '', 'ラベンダー'], ['1', '2026-04', '', '', '別の名前']]);
+  assert.strictEqual(e.sheets['卒園児_節目記録'].grid[1][4], 'x', 'ほかの園児の行はそのまま');
+  assert.deepStrictEqual([...new Set(e.writes.map(w => w[0]))], ['卒園児_節目記録'], '所属_年度 には書かない');
+
+  // 開き直しても残り、列は1つしか増えない。行を減らすとクラス名も消える
+  assert.deepStrictEqual(child(e, '1').manual.map(m => m.cls), ['ひよこ', '', 'ラベンダー', '別の名前']);
+  e.saveGraduateMilestones('1', rows.slice(0, 1));
+  assert.deepStrictEqual(G().slice(2), [['1', '2022-04', 82, 11, 'ひよこ'], ['', '', '', '', ''], ['', '', '', '', ''], ['', '', '', '', '']]);
+  assert.strictEqual(e.sheets['卒園児_節目記録'].grid[0].filter(v => v === 'class').length, 1);
+  assert.strictEqual(e.sheets['所属_年度'].grid.length, 2);
+}
+{
+  // クラス名だけでは「記録あり」にしない。新しく作るシートには最初から class 列がある
+  const e = world();
+  const c = e.saveGraduateMilestones('1', [{ ym: '2022-04', cls: 'ひよこ' }]);
+  assert.deepStrictEqual([c.points, c.period, c.milestones], [[], null, []]);
+  assert.strictEqual(e.getGraduatePrintData().rows.find(r => r.child_id === '1').months, 0);
+  assert.deepStrictEqual(e.sheets['卒園児_節目記録'].grid[0], [...MH, 'class']);
 }
 
 // ---- メニューと画面 HTML ----
