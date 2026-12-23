@@ -2,10 +2,10 @@
  * graduate-print-code.gs
  * 卒園児向けの成長記録を A4縦・両面（1人＝表裏の2ページ）で印刷する画面（モーダル graduate-print-dialog で選択 → 紙面の確認・編集 → 印刷）
  *
- * - 書き込むのは「卒園児_節目記録」だけ（印刷画面で手入力した節目の身長・体重。初めて保存するときに作る）。入力シート・ログ・園児マスターには書き込まない。
+ * - 書き込むのは「卒園児_節目記録」だけ（印刷画面で手入力した節目の身長・体重・クラス名。初めて保存するときに作る）。入力シート・ログ・園児マスターには書き込まない。
  * - ログに無い年月は、手入力した節目で補う。同じ年月の値が両方にあるときは、ログ（入力シート）を使う。保護者画面には出ない。
  * - 公開関数（末尾 _ なし）はすべて冒頭で requireAdmin_() を通す。画面には token・parent_url・QRコードURL を送らない。
- * - 表面は写真・プロフィール・メッセージ、裏面は成長曲線と年度別の節目。写真は画面の中だけで扱い、サーバーには送らない。年度のクラス名は「所属_年度」から読む。
+ * - 表面は写真・プロフィール・メッセージ、裏面は成長曲線と年度別の節目。写真は画面の中だけで扱い、サーバーには送らない。年度のクラス名は「所属_年度」から読み、無い年度だけ、手入力したクラス名で補う。
  * - 数値は保護者画面と同じ「ログ_縦持ち」から読む。入力シートを直したあとは、先に「📋 管理 → 縦持ちログ更新」が必要。
  * - 発育曲線は保護者画面と同じ GROWTH_REF・lookupPercentile_・calcMonthAge_（main-code）を使う。
  * - 卒園処理の前でも印刷できるよう、「卒園」だけでなく在園児も選べる。
@@ -20,9 +20,10 @@ const GRAD_PRINT_MESSAGE = [
   'これからの新しい毎日でも、自分らしくのびのびと大きくなっていくことを、職員一同心より応援しています。',
 ].join('\n');
 const SHEET_GRAD_MILESTONE = '卒園児_節目記録'; // 氏名は残さない。卒園児の記録を削除すると、この行も消える
-const GRAD_MILESTONE_HEADERS = ['child_id', 'ym', 'height', 'weight', '更新日時'];
+const GRAD_MILESTONE_HEADERS = ['child_id', 'ym', 'height', 'weight', '更新日時', 'class']; // class はあとから足した列。作成済みのシートの列をずらさないよう、右端に置く
 const GRAD_MILESTONE_MAX = 20;           // 1人に入力できる件数
 const GRAD_MILESTONE_RANGE = { h: ['身長', 40, 150], w: ['体重', 1.5, 60] }; // 打ち間違いを止める範囲
+const GRAD_MILESTONE_CLASS_MAX = 20;     // 手入力するクラス名の文字数
 const GRAD_PRINT_REF_MAX_AGE = 78;       // 発育曲線の基準データがある最後の月齢（6歳6か月）
 
 /************ 画面 ************/
@@ -72,7 +73,7 @@ function getGraduatePrintPages(cids) {
 /************ 節目の手入力 ************/
 /**
  * 1人分の節目を保存し（画面にある分で丸ごと置き換える）、作り直した紙面データを返す。
- * rows: [{ ym: 'yyyy-MM', h, w }]。身長・体重は片方だけでもよい。
+ * rows: [{ ym: 'yyyy-MM', h, w, cls }]。身長・体重・クラス名は、どれか1つだけでもよい。
  */
 function saveGraduateMilestones(cid, rows) {
   requireAdmin_();
@@ -87,7 +88,7 @@ function saveGraduateMilestones(cid, rows) {
   });
 }
 
-/** 入力を確かめて、年月順の [{ ym, h, w }] にする。おかしな値が1つでもあれば、何も保存しない */
+/** 入力を確かめて、年月順の [{ ym, h, w, cls }] にする。おかしな値が1つでもあれば、何も保存しない */
 function checkGradMilestones_(rows, row) {
   if (rows.length > GRAD_MILESTONE_MAX) throw new Error(`節目の記録は1人 ${GRAD_MILESTONE_MAX} 件までです。`);
   const key = birthdaySortKey_(row.birthday);
@@ -111,7 +112,10 @@ function checkGradMilestones_(rows, row) {
       if (n === null || n < min || n > max) throw new Error(`${label}: ${name}は ${min}〜${max} の数字で入れてください。`);
       out[k] = Math.round(n * 10) / 10;
     });
-    if (out.h === null && out.w === null) throw new Error(`${label}: 身長か体重を入れてください。`);
+    out.cls = String(r.cls == null ? '' : r.cls).trim();
+    if (out.cls.length > GRAD_MILESTONE_CLASS_MAX) throw new Error(`${label}: クラス名は ${GRAD_MILESTONE_CLASS_MAX} 文字までです。`);
+    if (/^[=+\-@']/.test(out.cls)) throw new Error(`${label}: クラス名の先頭に記号は使えません。`); // シートで数式として扱われるため
+    if (out.h === null && out.w === null && !out.cls) throw new Error(`${label}: 身長・体重・クラス名のどれかを入れてください。`);
     return out;
   }).sort((a, b) => a.ym.localeCompare(b.ym));
 }
@@ -122,8 +126,15 @@ function writeGradMilestones_(cid, list) {
   let sh = ss.getSheetByName(SHEET_GRAD_MILESTONE);
   if (!sh && !list.length) return;
   if (!sh) sh = ss.insertSheet(SHEET_GRAD_MILESTONE);
-  const width = GRAD_MILESTONE_HEADERS.length;
-  if (sh.getLastRow() < 1) { sh.getRange(1, 1, 1, width).setValues([GRAD_MILESTONE_HEADERS]); sh.setFrozenRows(1); }
+  if (sh.getLastRow() < 1) { sh.getRange(1, 1, 1, GRAD_MILESTONE_HEADERS.length).setValues([GRAD_MILESTONE_HEADERS]); sh.setFrozenRows(1); }
+  const width = GRAD_MILESTONE_HEADERS.length - 1; // class より左
+  let classCol = gradMilestoneClassCol_(sh);
+  if (!classCol) {
+    // class 列ができる前に作ったシートには、いまある列の右に足す
+    classCol = Math.max(sh.getLastColumn(), width) + 1;
+    if (classCol > sh.getMaxColumns()) sh.insertColumnsAfter(sh.getMaxColumns(), classCol - sh.getMaxColumns());
+    sh.getRange(1, classCol).setValue('class');
+  }
   const last = sh.getLastRow();
   const own = last < 2 ? [] : sh.getRange(2, 1, last - 1, 1).getValues()
     .map(([v], i) => (!isBlankValue_(v) && normalizeId_(v) === cid ? i + 2 : 0)).filter(Boolean);
@@ -134,9 +145,20 @@ function writeGradMilestones_(cid, list) {
     const rowNum = i < own.length ? own[i] : last + 1 + i - own.length;
     sh.getRange(rowNum, 1, 1, 2).setNumberFormat('@'); // 年月が日付に変わらないように
     sh.getRange(rowNum, 1, 1, width).setValues([[cid, r.ym, r.h === null ? '' : r.h, r.w === null ? '' : r.w, at]]);
+    sh.getRange(rowNum, classCol).setNumberFormat('@');
+    sh.getRange(rowNum, classCol).setValue(r.cls);
   });
-  own.slice(list.length).forEach(rowNum => sh.getRange(rowNum, 1, 1, width).clearContent());
+  own.slice(list.length).forEach(rowNum => {
+    sh.getRange(rowNum, 1, 1, width).clearContent();
+    sh.getRange(rowNum, classCol).clearContent();
+  });
   SpreadsheetApp.flush();
+}
+
+/** 「卒園児_節目記録」の class 列の番号。無ければ 0 */
+function gradMilestoneClassCol_(sh) {
+  const n = sh.getLastColumn();
+  return n < 1 ? 0 : sh.getRange(1, 1, 1, n).getValues()[0].findIndex(v => String(v).trim() === 'class') + 1;
 }
 
 /************ 読み取り ************/
@@ -154,21 +176,25 @@ function uniqueMasterRows_() {
 /** 縦持ちログを child_id → [{ ym, h, w }]（年月順）にする。両方とも値が無い行は入れない */
 function readGradPrintLog_() { return readGradRecords_(SHEET_LOG); }
 
-/** 手入力した節目を、ログと同じ形で読む */
-function readGradMilestones_() { return readGradRecords_(SHEET_GRAD_MILESTONE); }
+/** 手入力した節目を、ログと同じ形にクラス名（cls）を足して読む。クラス名だけの行も入れる */
+function readGradMilestones_() {
+  const sh = getSS_().getSheetByName(SHEET_GRAD_MILESTONE);
+  return readGradRecords_(SHEET_GRAD_MILESTONE, sh ? gradMilestoneClassCol_(sh) : 0, true);
+}
 
-/** 先頭4列が child_id・年月・身長・体重のシートを読む */
-function readGradRecords_(name) {
+/** 先頭4列が child_id・年月・身長・体重のシートを読む。withClass なら、classCol 列目（0 なら列なし）のクラス名も読む */
+function readGradRecords_(name, classCol, withClass) {
   const map = new Map();
   const sh = getSS_().getSheetByName(name);
   if (!sh || sh.getLastRow() < 2) return map;
   // 0 以下は未入力とみなす。表の値と伸びが食い違わないよう、先に小数第1位へそろえる
   const num = v => { const n = toNumberOrNull_(v); return n !== null && n > 0 ? Math.round(n * 10) / 10 : null; };
-  sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues().forEach(r => {
+  sh.getRange(2, 1, sh.getLastRow() - 1, Math.max(4, classCol || 0)).getValues().forEach(r => {
     const raw = String(r[0] == null ? '' : r[0]).trim();
     const ym = ymToYYYYMM_(r[1]);
     const rec = { ym, h: num(r[2]), w: num(r[3]) };
-    if (!raw || !/^\d{4}-(0[1-9]|1[0-2])$/.test(ym) || (rec.h === null && rec.w === null)) return;
+    if (withClass) rec.cls = classCol ? String(r[classCol - 1] == null ? '' : r[classCol - 1]).trim() : '';
+    if (!raw || !/^\d{4}-(0[1-9]|1[0-2])$/.test(ym) || (rec.h === null && rec.w === null && !rec.cls)) return;
     const cid = normalizeId_(raw);
     if (!map.has(cid)) map.set(cid, []);
     map.get(cid).push(rec);
@@ -209,17 +235,35 @@ function mergeGradRecords_(log, manual) {
   return [...byYm.values()].sort((a, b) => a.ym.localeCompare(b.ym));
 }
 
-/** 記録が1つも無い年度の4月。入力欄にあらかじめ出しておく（在籍した年度は 所属_年度 から） */
-function suggestGradMilestones_(records, classByFy, birthday) {
+/**
+ * 入力欄にあらかじめ出しておく年月。
+ * 記録が1つも無い年度の4月（在籍した年度は 所属_年度 から）と、記録はあるのにクラス名が分からない年度の最初の月。
+ */
+function suggestGradMilestones_(records, classByFy, birthday, milestones, manual) {
   const has = new Set(records.map(r => gradFyOf_(r.ym)));
   const thisMonth = Utilities.formatDate(new Date(), getSS_().getSpreadsheetTimeZone(), 'yyyy-MM-dd').slice(0, 7);
-  return [...classByFy.keys()].filter(fy => !has.has(fy)).map(fy => `${fy}-04`)
-    .filter(ym => ym <= thisMonth && (!birthday || ym >= birthday.slice(0, 7))).sort();
+  const empty = [...classByFy.keys()].filter(fy => !has.has(fy)).map(fy => `${fy}-04`)
+    .filter(ym => ym <= thisMonth && (!birthday || ym >= birthday.slice(0, 7)));
+  const typed = new Set(manual.map(r => gradFyOf_(r.ym))); // 手入力の行がある年度は、その行でクラス名を入れられる
+  const noClass = new Map();
+  milestones.forEach(m => { if (!m.fyClass && !typed.has(m.fy) && !noClass.has(m.fy)) noClass.set(m.fy, m.ym); });
+  return [...new Set(empty.concat([...noClass.values()]))].sort();
+}
+
+/** 年月 → クラス名。所属_年度 を優先し、無い年度は手入力から（同じ年月の行、無ければ同じ年度の行） */
+function gradClassOf_(classByFy, manual) {
+  const typed = manual.filter(r => r.cls);
+  return ym => {
+    const fy = gradFyOf_(ym);
+    const r = typed.find(x => x.ym === ym) || typed.find(x => gradFyOf_(x.ym) === fy);
+    return classByFy.get(fy) || (r ? r.cls : '');
+  };
 }
 
 function gradFyOf_(ym) { const [y, m] = ym.split('-').map(Number); return m >= 4 ? y : y - 1; }
 
-function buildGradPrintChild_(row, logRecords, manual, classByFy) {
+function buildGradPrintChild_(row, logRecords, typed, classByFy) {
+  const manual = typed || [];
   const records = mergeGradRecords_(logRecords, manual);
   const key = birthdaySortKey_(row.birthday); // yyyymmdd。空欄や読めない日付は null
   const pad = n => String(n).padStart(2, '0');
@@ -233,6 +277,7 @@ function buildGradPrintChild_(row, logRecords, manual, classByFy) {
   else if (!row.gender) notes.push('性別が無いため、標準の帯は出ません');
 
   const points = records.map(r => Object.assign({ ym: r.ym, age: useAge ? calcMonthAge_(birthday, r.ym) : null, h: r.h, w: r.w }, r.manual ? { manual: true } : {}));
+  const milestones = gradPrintMilestones_(points, gradClassOf_(classByFy, manual));
   return {
     child_id: row.cid,
     name: String(row.name).replace(/[\u200B-\u200F\uFEFF]/g, '').replace(/\s+/g, ' ').trim(),
@@ -241,11 +286,12 @@ function buildGradPrintChild_(row, logRecords, manual, classByFy) {
     gender: row.gender,
     points,
     period: points.length ? { from: points[0].ym, to: points[points.length - 1].ym } : null,
-    milestones: gradPrintMilestones_(points, classByFy),
+    milestones,
     growth: { h: gradPrintGrowth_(points, 'h'), w: gradPrintGrowth_(points, 'w') },
     notes,
-    manual: manual || [],
-    suggest: suggestGradMilestones_(records, classByFy, birthday),
+    manual,
+    suggest: suggestGradMilestones_(records, classByFy, birthday, milestones, manual),
+    classes: Object.fromEntries([...classByFy].filter(([, cls]) => cls)), // 所属_年度 のクラス名（年度 → クラス名）。入力欄に出す
   };
 }
 
@@ -254,11 +300,11 @@ function buildGradPrintChild_(row, logRecords, manual, classByFy) {
  * 年度内では、身長と体重がそろった最初の月を優先する。最初・最後の記録と同じ月になる年度の行は出さない。
  * 手入力した節目は、出したくて入れたものなので、同じ年度に2つあっても全部出す。
  */
-function gradPrintMilestones_(points, classByFy) {
+function gradPrintMilestones_(points, classOf) {
   if (!points.length) return [];
   const first = points[0], last = points[points.length - 1];
   const fyOf = p => gradFyOf_(p.ym);
-  const entry = (kind, p) => Object.assign({ kind, fy: fyOf(p), fyClass: classByFy.get(fyOf(p)) || '' }, p);
+  const entry = (kind, p) => Object.assign({ kind, fy: fyOf(p), fyClass: classOf(p.ym) }, p);
   const out = [entry('first', first)];
   if (first === last) return out;
   const byFy = new Map();
