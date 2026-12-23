@@ -127,6 +127,7 @@
   .ms tr:last-child td { border-bottom: none; }
   .ms tr.grow td { padding-top: 2.6mm; padding-bottom: 0; }
   .ms tr.grow td:not(:first-child):not(.none) { font-size: 6mm; font-weight: 600; }
+  .ms tr.grow .unit { margin-left: .8mm; font-size: 3.4mm; font-weight: 500; color: inherit; }
   .ms tr.grow .span { display: block; margin: 0; font-size: 2.7mm; font-weight: 400; }
 
   @media print {
@@ -388,6 +389,7 @@
       const g = child.growth[k];
       if (!g) return el('td', '—', 'none');
       const td = el('td', signed(g.diff));
+      td.appendChild(el('small', METRICS[k].unit, 'unit'));
       // 片方だけ記録の期間が違うときは、どの期間の伸びかを添える
       if (g.from !== child.period.from || g.to !== child.period.to) td.appendChild(el('small', ymText(g.from) + '〜' + ymText(g.to), 'span'));
       return td;
