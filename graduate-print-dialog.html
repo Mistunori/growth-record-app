@@ -33,10 +33,10 @@
   .list td.c { width: 28px; text-align: center; color: #378add; font-weight: bold; }
   .sub { color: #777; font-size: 11px; margin-left: 4px; }
   .empty { padding: 24px; text-align: center; color: #888; }
-  .edit { display: grid; grid-template-columns: 2fr 2fr 1fr; gap: 6px 10px; background: #fff; border: 1px solid #dfe6e1; border-radius: 6px; padding: 8px 12px; margin: 8px 12px; }
+  .edit { display: grid; grid-template-columns: 2fr 2fr 1fr 1.6fr; gap: 6px 10px; background: #fff; border: 1px solid #dfe6e1; border-radius: 6px; padding: 8px 12px; margin: 8px 12px; }
   .edit label { font-size: 12px; color: #5a7a6a; }
   .edit label.wide { grid-column: 1 / -1; }
-  .edit input, .edit textarea { display: block; width: 100%; margin-top: 2px; color: #222; }
+  .edit input, .edit select, .edit textarea { display: block; width: 100%; margin-top: 2px; color: #222; }
   .edit textarea { height: 74px; resize: vertical; line-height: 1.5; }
   .foot { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 12px; }
   .rec { margin-top: 8px; border-top: 1px solid #eef2ef; padding-top: 6px; }
@@ -166,6 +166,10 @@
   <label>タイトル<input id="fTitle" type="text" maxlength="30"></label>
   <label>園名<input id="fNursery" type="text" maxlength="40"></label>
   <label>発行年月<input id="fIssued" type="text" maxlength="20" placeholder="2027年3月"></label>
+  <label>グラフ<select id="fChart">
+    <option value="year" selected>年1回の記録で描く</option>
+    <option value="all">毎月の記録で描く</option>
+  </select></label>
   <label class="wide">メッセージ（1行目は見出しとして大きく印刷します）<textarea id="fMessage" maxlength="600"></textarea></label>
 </div>
 <div id="main" class="noprint"><div class="empty">読み込み中…</div></div>
@@ -302,6 +306,16 @@
     for (let v = Math.ceil((lo - base) / every) * every + base; v <= hi; v += every) ticks.push({ v, text: byAge ? ageText(v) : ymText(Math.floor(v / 12) + '-' + (v % 12 + 1)) });
     return { byAge, x, lo, hi, ticks };
   }
+  /**
+   * グラフに描く点。「年1回」のときは、下の表に出す記録（最初・各年度・最後）だけにする。
+   * その項目の最初と最後の値は、表の「この間の成長」と合うように必ず入れる。
+   */
+  function chartPoints(child, key) {
+    const own = child.points.filter(p => p[key] !== null);
+    if ($('fChart').value === 'all') return own;
+    const yms = new Set(child.milestones.map(m => m.ym));
+    return own.filter((p, i) => yms.has(p.ym) || i === 0 || i === own.length - 1);
+  }
   function drawChart(child, key, H) {
     const M = METRICS[key], W = SHEET_W;
     const L = 9, R = W - 3, T = 2, B = H - 5.5;
@@ -311,7 +325,7 @@
     root.style.fontVariantNumeric = 'lining-nums';
     root.style.fontWeight = 500;
     const text = (x, y, s, a) => root.appendChild(svg('text', Object.assign({ x, y, 'font-size': 3.3, fill: '#666' }, a), s));
-    const own = child.points.filter(p => p[key] !== null);
+    const own = chartPoints(child, key);
     const ax = xAxis(child.points); // 身長と体重で横軸をそろえる
     const ref = ax.byAge && child.gender ? pages.refs[child.gender][key] : [];
     const band = [];
@@ -881,6 +895,7 @@
     recForms.clear();
     clearTimeout(timer); $('pages').textContent = ''; step = 'list'; renderList(); showMsgs([listNote()]);
   });
+  $('fChart').addEventListener('change', renderPages);
   Object.keys(FIELDS).forEach(k => $(FIELDS[k]).addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(renderPages, 250); }));
   $('printBtn').addEventListener('click', async () => {
     if (!await flushRecords()) { unsaved(); return; }
