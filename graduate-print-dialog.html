@@ -118,6 +118,9 @@
   .ms td.num { font-weight: 500; }
   .ms th { font-size: 3mm; color: var(--sub); padding-top: 0; padding-bottom: 1.2mm; border-bottom: .2mm solid var(--ink); }
   .ms td:first-child, .ms th:first-child { text-align: left; padding-left: 0; white-space: normal; }
+  .ms td:first-child:not([colspan]) { width: 27mm; }
+  .ms td.at:not(:first-child) { font-family: var(--gothic); font-size: 3.7mm; text-align: left; padding-left: 0; }
+  .ms td.cls { white-space: normal; }
   .ms td:last-child, .ms th:last-child { padding-right: 0; }
   .ms small { font-size: 3mm; color: var(--sub); margin-left: 3mm; }
   .ms td.none:not(:first-child) { font-family: var(--gothic); font-size: 3.1mm; font-weight: 400; color: var(--sub); }
@@ -180,8 +183,6 @@
     w: { en: 'Weight', label: '体重', unit: 'kg', color: '#2b2b2b' },
   };
   const KIND = { first: '最初の記録', last: '最後の記録' };
-  // 最初・最後の記録の行に、その年度とクラス名を小さく添える。要らなければ false にする
-  const SHOW_EDGE_CLASS = true;
   const SHEET_H = 268;                  // 紙面の中身の高さ（mm）。.inner と同じ値
   const SHEET_W = 180;                  // 紙面の中身の幅（mm）
   const CHART_MIN = 48, CHART_MAX = 100; // グラフ1つの高さ（mm）。裏面の余白に合わせてこの間で決める
@@ -372,16 +373,17 @@
     const row = (cells, cls, tag) => { const tr = el('tr', null, cls); cells.forEach(c => tr.appendChild(c instanceof Node ? c : el(tag || 'td', c))); t.appendChild(tr); };
     const hasAge = child.points.some(p => p.age !== null);
     const only = child.milestones.length === 1;
-    row(['', '年月'].concat(hasAge ? ['年齢'] : [], ['h', 'w'].map(k => METRICS[k].label + ' ' + METRICS[k].unit)), '', 'th');
+    // 年度とクラス名は、どの行でも同じ列・同じ文字でそろえる
+    const hasClass = child.milestones.some(m => m.fyClass);
+    const at = m => [el('td', m.fy + '年度', 'at')].concat(hasClass ? [el('td', m.fyClass || '', 'at cls')] : []);
+    row([''].concat(hasClass ? ['', ''] : [''], '年月', hasAge ? ['年齢'] : [], ['h', 'w'].map(k => METRICS[k].label + ' ' + METRICS[k].unit)), '', 'th');
     child.milestones.forEach(m => {
-      const head = el('td', m.kind === 'fy' ? m.fy + '年度' : only ? '記録' : KIND[m.kind]);
-      const sub = m.kind === 'fy' ? m.fyClass : SHOW_EDGE_CLASS ? [m.fy + '年度', m.fyClass].filter(Boolean).join(' ') : '';
-      if (sub) head.appendChild(el('small', sub));
-      row([head, ymText(m.ym)].concat(hasAge ? [ageText(m.age)] : [],
+      const head = m.kind === 'fy' ? '' : only ? '記録' : KIND[m.kind];
+      row([head].concat(at(m), ymText(m.ym), hasAge ? [ageText(m.age)] : [],
         ['h', 'w'].map(k => m[k] === null ? el('td', '記録なし', 'none') : el('td', m[k].toFixed(1), 'num'))), '');
     });
     if (only) return t;
-    const head = el('td', 'この間の伸び'); head.colSpan = hasAge ? 3 : 2;
+    const head = el('td', 'この間の伸び'); head.colSpan = 3 + (hasClass ? 1 : 0) + (hasAge ? 1 : 0);
     row([head].concat(['h', 'w'].map(k => {
       const g = child.growth[k];
       if (!g) return el('td', '—', 'none');
