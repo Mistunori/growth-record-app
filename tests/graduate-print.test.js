@@ -178,7 +178,7 @@ for (const e of [world(), world({ omitLog: true })]) {
   const log = { 1: [['2026-06', 113, 19.5], ['2026-07', 113.4, '']] };
   const belongs = [['1', 2022, 'ひよこ'], ['1', 2023, 'ミモザ'], ['1', 2026, 'オリーブ1'], ['002', 2030, '未来']];
   const e = world({ log, belongs, manual: [['002', '2024-04', 98, 15, 'x'], ['', '', '', '', '']] });
-  assert.deepStrictEqual([child(e, '1').manual, child(e, '1').suggest], [[], ['2022-04', '2023-04']], '記録の無い年度の4月を出す');
+  assert.deepStrictEqual([child(e, '1').manual, child(e, '1').suggest], [[], ['2022-04', '2023-04', '2026-06']], '記録の無い年度の4月と、表に出る年度の最初の月を出す');
   assert.deepStrictEqual(child(e, '2').suggest, [], '先の年度は出さない');
 
   // 保存 → ログと合わせた紙面データが返る。同じ年月はログの値を優先し、空いている項目だけ補う
@@ -239,13 +239,14 @@ for (const e of [world(), world({ omitLog: true })]) {
   const c0 = child(e, '1');
   assert.deepStrictEqual(c0.manual, [{ ym: '2022-04', h: 82, w: 11, cls: '' }]);
   assert.deepStrictEqual(c0.classes, { 2026: 'オリーブ1' });
-  assert.deepStrictEqual(c0.suggest, ['2026-01'], '記録はあるがクラス名が無い年度を出す');
+  assert.deepStrictEqual(c0.suggest, ['2026-01', '2026-04'], '表に出る年度を出す');
   assert.strictEqual(e.writes.length, 0, '見るだけでは列を足さない');
 
-  // クラス名だけの行は、紙面の記録には数えない。所属_年度 にある年度は 所属_年度 を使う
+  // クラス名だけの行は、紙面の記録には数えない。手入力があれば 所属_年度 より優先する
   const rows = [{ ym: '2022-04', h: 82, w: 11, cls: ' ひよこ ' }, { ym: '2022-10', h: 86, w: 12, cls: '' }, { ym: '2025-04', h: '', w: '', cls: 'ラベンダー' }, { ym: '2026-04', h: '', w: '', cls: '別の名前' }];
   const c = e.saveGraduateMilestones('1', rows);
-  assert.deepStrictEqual(c.milestones.map(m => [m.ym, m.fyClass]), [['2022-04', 'ひよこ'], ['2022-10', 'ひよこ'], ['2026-01', 'ラベンダー'], ['2026-04', 'オリーブ1']]);
+  assert.deepStrictEqual(c.milestones.map(m => [m.ym, m.fyClass]), [['2022-04', 'ひよこ'], ['2022-10', 'ひよこ'], ['2026-01', 'ラベンダー'], ['2026-04', '別の名前']]);
+  assert(c.milestones.every(m => m.typed));
   assert.deepStrictEqual([c.points.length, c.suggest], [4, []]);
   assert.deepStrictEqual(G(), [['child_id', 'ym', 'height', 'weight', 'class'], ['2', '2024-04', 98, 15, ''], ['1', '2022-04', 82, 11, 'ひよこ'],
     ['1', '2022-10', 86, 12, ''], ['1', '2025-04', '', '', 'ラベンダー'], ['1', '2026-04', '', '', '別の名前']]);
@@ -266,6 +267,22 @@ for (const e of [world(), world({ omitLog: true })]) {
   assert.deepStrictEqual([c.points, c.period, c.milestones], [[], null, []]);
   assert.strictEqual(e.getGraduatePrintData().rows.find(r => r.child_id === '1').months, 0);
   assert.deepStrictEqual(e.sheets['卒園児_節目記録'].grid[0], [...MH, 'class']);
+}
+
+// ---- 表面と見出しのクラス名の上書き。園児マスターのクラス名と同じ年度の手入力だけを使う ----
+{
+  const log = { 1: [['2024-04', 100, 15], ['2025-04', 107, 17]], 2: [['2024-04', 100, 15]] };
+  const belongs = [['1', 2024, 'ベリー1'], ['1', 2025, 'オリーブ1'], ['2', 2024, 'ベリー1']];
+  const e = world({ log, belongs });
+  const now = new Date(Date.now() + 9 * 3600e3), nowYm = now.toISOString().slice(0, 7);
+  assert.strictEqual(child(e, '1').typedClass, '');
+  assert.strictEqual(e.saveGraduateMilestones('1', [{ ym: '2024-04', cls: 'ベリー' }]).typedClass, '', '前の年度の入力は、見出しには使わない');
+  const c = e.saveGraduateMilestones('1', [{ ym: '2025-04', cls: 'オリーブ' }]);
+  assert.deepStrictEqual([c.class, c.typedClass], ['オリーブ1', 'オリーブ'], '卒園児は最後の年度');
+  assert.deepStrictEqual(c.milestones.map(m => [m.fyClass, !!m.typed]), [['ベリー1', false], ['オリーブ', true]]);
+  assert.strictEqual(e.saveGraduateMilestones('2', [{ ym: '2024-04', cls: 'ベリー' }]).typedClass, '', '在園児は今年度');
+  assert.strictEqual(e.saveGraduateMilestones('2', [{ ym: nowYm, cls: 'オリーブ' }]).typedClass, 'オリーブ');
+  assert.deepStrictEqual([...new Set(e.writes.map(w => w[0]))], ['卒園児_節目記録'], '元のクラス名は変えない');
 }
 
 // ---- メニューと画面 HTML ----
