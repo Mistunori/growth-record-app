@@ -1,0 +1,358 @@
+/**
+ * staff-code.gs（職員用「身長・体重の入力」画面。保護者用とは別の Apps Script プロジェクトに入れる）
+ *
+ * ⚠ 成長記録シートに付いている今のプロジェクト（main-code があるほう）には、絶対に入れないこと。
+ *   doGet が2つになり、保護者のページが職員用の画面に置き換わってしまう。
+ *   わざと main-code と同じ名前の定数を使っているので、間違えて入れると「already been declared」のエラーになる。
+ *   そのときは、足したファイルを消せば元に戻る。
+ *
+ * - デプロイの設定は「次のユーザーとして実行: ウェブアプリにアクセスしているユーザー」「アクセス: Google アカウントを持つ全員」。
+ *   シートの読み書きは開いた人の権限で行うため、成長記録シートを編集できるアカウントだけが使える。
+ *   「自分」として実行する設定にすると誰でも書き込めてしまうので、その場合は requireStaff_ が止める。
+ * - 書き込むのは、入力シートの「YYYY-MM_h」「YYYY-MM_w」のセルだけ。行の追加・並べ替え・見出しの変更はしない。
+ * - 保存の直前に child_id で行を、見出しで列を探し直す。画面を開いたあとに値が変わっていたら、上書きせずに知らせる。
+ * - 縦持ちログは更新しない。保護者の画面には、管理者が「縦持ちログ更新」をしたあとに出る。
+ * - token・parent_url・兄弟の情報は読み込んでも画面に渡さない。
+ *
+ * スクリプトプロパティ:
+ *   SPREADSHEET_ID（必須）… 成長記録シートの URL か ID
+ *   INPUT_SHEETS（任意） … 本体のプロジェクトに設定しているときだけ、同じ値を入れる
+ */
+
+const SPREADSHEET_ID_PROP = 'SPREADSHEET_ID';
+const SHEET_MASTER = '園児マスター';
+const SHEET_INPUT_PREFIX = '入力_月次';
+const INPUT_SHEETS_PROP = 'INPUT_SHEETS';
+const INPUT_SHEET_EXCLUDE_PATTERNS = [/のコピー/, /^Copy of /i, /\(\d+\)\s*$/, /旧/, /控え/, /バックアップ/, /backup/i];
+const COL_STATUS = '在園／卒園';
+const STATUS_GRADUATED = '卒園';
+
+/************ 入力チェックの基準（本体の measure-check-code の MEASURE_RULES と同じ値にする） ************/
+const MEASURE_RULES = {
+  range: { h: [35, 140], w: [1.5, 40] },
+  heightDrop: 1.0,
+  rise: { h: 2.0, w: 2.0 },
+  weightDrop: 2.0,
+  infantMonths: 12,
+  fallbackGrowth: { h: 0.6, w: 0.2 },
+  bandFactor: 1.5,
+};
+
+/************ 発育曲線（本体の main-code の GROWTH_REF・AGE_NODES と同じもの） ************/
+const GROWTH_REF = {
+  male: {
+    height: {
+      p3:  [45.24,49.21,51.26,54.94,57.99,60.23,61.88,63.22,64.39,65.46,66.47,67.45,68.40,71.59,71.59,71.59,71.59,71.59,76.74,76.74,76.74,76.74,76.74,76.74,80.47,80.47,80.47,80.47,80.47,80.47,84.34,84.34,84.34,84.34,84.34,84.34,87.78,87.78,87.78,87.78,87.78,87.78,91.02,91.02,91.02,91.02,91.02,91.02,94.17,94.17,94.17,94.17,94.17,94.17,97.28,97.28,97.28,97.28,97.28,97.28,100.35,100.35,100.35,100.35,100.35,100.35,103.34,103.34,103.34,103.34,103.34,103.34,106.27],
+      p50: [49.42,53.44,55.46,59.16,62.27,64.55,66.25,67.63,68.84,69.96,71.03,72.07,73.08,76.51,76.51,76.51,76.51,76.51,82.11,82.11,82.11,82.11,82.11,82.11,86.26,86.26,86.26,86.26,86.26,86.26,90.50,90.50,90.50,90.50,90.50,90.50,94.28,94.28,94.28,94.28,94.28,94.28,97.84,97.84,97.84,97.84,97.84,97.84,101.29,101.29,101.29,101.29,101.29,101.29,104.69,104.69,104.69,104.69,104.69,104.69,108.04,108.04,108.04,108.04,108.04,108.04,111.31,111.31,111.31,111.31,111.31,111.31,114.50],
+      p97: [52.72,56.84,58.90,62.73,65.95,68.33,70.11,71.56,72.84,74.04,75.19,76.30,77.40,81.12,81.12,81.12,81.12,81.12,87.23,87.23,87.23,87.23,87.23,87.23,91.88,91.88,91.88,91.88,91.88,91.88,96.57,96.57,96.57,96.57,96.57,96.57,100.77,100.77,100.77,100.77,100.77,100.77,104.72,104.72,104.72,104.72,104.72,104.72,108.56,108.56,108.56,108.56,108.56,108.56,112.33,112.33,112.33,112.33,112.33,112.33,116.04,116.04,116.04,116.04,116.04,116.04,119.67,119.67,119.67,119.67,119.67,119.67,123.21]
+    },
+    weight: {
+      p3:  [2.32,3.23,3.76,4.59,5.22,5.71,6.09,6.40,6.64,6.85,7.03,7.20,7.37,7.94,7.94,7.94,7.94,7.94,8.93,8.93,8.93,8.93,8.93,8.93,9.85,9.85,9.85,9.85,9.85,9.85,10.66,10.66,10.66,10.66,10.66,10.66,11.38,11.38,11.38,11.38,11.38,11.38,12.10,12.10,12.10,12.10,12.10,12.10,12.84,12.84,12.84,12.84,12.84,12.84,13.64,13.64,13.64,13.64,13.64,13.64,14.49,14.49,14.49,14.49,14.49,14.49,15.37,15.37,15.37,15.37,15.37,15.37,16.28],
+      p50: [3.06,4.15,4.80,5.80,6.55,7.12,7.56,7.91,8.19,8.42,8.63,8.82,9.00,9.66,9.66,9.66,9.66,9.66,10.84,10.84,10.84,10.84,10.84,10.84,11.95,11.95,11.95,11.95,11.95,11.95,12.94,12.94,12.94,12.94,12.94,12.94,13.83,13.83,13.83,13.83,13.83,13.83,14.72,14.72,14.72,14.72,14.72,14.72,15.64,15.64,15.64,15.64,15.64,15.64,16.62,16.62,16.62,16.62,16.62,16.62,17.66,17.66,17.66,17.66,17.66,17.66,18.74,18.74,18.74,18.74,18.74,18.74,19.85],
+      p97: [3.81,5.04,5.80,6.97,7.84,8.50,9.01,9.41,9.73,10.00,10.23,10.45,10.66,11.43,11.43,11.43,11.43,11.43,12.84,12.84,12.84,12.84,12.84,12.84,14.22,14.22,14.22,14.22,14.22,14.22,15.50,15.50,15.50,15.50,15.50,15.50,16.70,16.70,16.70,16.70,16.70,16.70,17.94,17.94,17.94,17.94,17.94,17.94,19.27,19.27,19.27,19.27,19.27,19.27,20.74,20.74,20.74,20.74,20.74,20.74,22.35,22.35,22.35,22.35,22.35,22.35,24.12,24.12,24.12,24.12,24.12,24.12,26.04]
+    }
+  },
+  female: {
+    height: {
+      p3:  [44.47,48.54,50.54,53.87,56.47,58.60,60.37,61.87,63.15,64.27,65.28,66.21,67.13,70.34,70.34,70.34,70.34,70.34,75.65,75.65,75.65,75.65,75.65,75.65,79.46,79.46,79.46,79.46,79.46,79.46,83.44,83.44,83.44,83.44,83.44,83.44,86.78,86.78,86.78,86.78,86.78,86.78,89.93,89.93,89.93,89.93,89.93,89.93,93.21,93.21,93.21,93.21,93.21,93.21,96.45,96.45,96.45,96.45,96.45,96.45,99.57,99.57,99.57,99.57,99.57,99.57,102.54,102.54,102.54,102.54,102.54,102.54,105.39],
+      p50: [48.77,52.43,54.49,57.92,60.62,62.84,64.70,66.27,67.63,68.82,69.88,70.89,71.86,75.30,75.30,75.30,75.30,75.30,81.02,81.02,81.02,81.02,81.02,81.02,85.22,85.22,85.22,85.22,85.22,85.22,89.56,89.56,89.56,89.56,89.56,89.56,93.25,93.25,93.25,93.25,93.25,93.25,96.75,96.75,96.75,96.75,96.75,96.75,100.39,100.39,100.39,100.39,100.39,100.39,104.01,104.01,104.01,104.01,104.01,104.01,107.50,107.50,107.50,107.50,107.50,107.50,110.85,110.85,110.85,110.85,110.85,110.85,114.05],
+      p97: [52.00,55.75,57.90,61.49,64.32,66.65,68.61,70.29,71.73,73.01,74.15,75.23,76.29,80.00,80.00,80.00,80.00,80.00,86.19,86.19,86.19,86.19,86.19,86.19,90.83,90.83,90.83,90.83,90.83,90.83,95.61,95.61,95.61,95.61,95.61,95.61,99.70,99.70,99.70,99.70,99.70,99.70,103.62,103.62,103.62,103.62,103.62,103.62,107.71,107.71,107.71,107.71,107.71,107.71,111.79,111.79,111.79,111.79,111.79,111.79,115.74,115.74,115.74,115.74,115.74,115.74,119.54,119.54,119.54,119.54,119.54,119.54,123.19]
+    },
+    weight: {
+      p3:  [2.22,3.05,3.51,4.27,4.90,5.40,5.79,6.10,6.34,6.54,6.70,6.85,6.99,7.49,7.49,7.49,7.49,7.49,8.50,8.50,8.50,8.50,8.50,8.50,9.52,9.52,9.52,9.52,9.52,9.52,10.46,10.46,10.46,10.46,10.46,10.46,11.19,11.19,11.19,11.19,11.19,11.19,11.82,11.82,11.82,11.82,11.82,11.82,12.51,12.51,12.51,12.51,12.51,12.51,13.24,13.24,13.24,13.24,13.24,13.24,13.98,13.98,13.98,13.98,13.98,13.98,14.75,14.75,14.75,14.75,14.75,14.75,15.52],
+      p50: [2.95,3.91,4.44,5.33,6.06,6.64,7.10,7.47,7.75,7.99,8.19,8.36,8.53,9.12,9.12,9.12,9.12,9.12,10.30,10.30,10.30,10.30,10.30,10.30,11.50,11.50,11.50,11.50,11.50,11.50,12.60,12.60,12.60,12.60,12.60,12.60,13.48,13.48,13.48,13.48,13.48,13.48,14.28,14.28,14.28,14.28,14.28,14.28,15.21,15.21,15.21,15.21,15.21,15.21,16.21,16.21,16.21,16.21,16.21,16.21,17.24,17.24,17.24,17.24,17.24,17.24,18.34,18.34,18.34,18.34,18.34,18.34,19.53],
+      p97: [3.66,4.74,5.36,6.39,7.24,7.92,8.46,8.90,9.25,9.54,9.79,10.01,10.22,10.97,10.97,10.97,10.97,10.97,12.43,12.43,12.43,12.43,12.43,12.43,13.92,13.92,13.92,13.92,13.92,13.92,15.33,15.33,15.33,15.33,15.33,15.33,16.49,16.49,16.49,16.49,16.49,16.49,17.65,17.65,17.65,17.65,17.65,17.65,19.10,19.10,19.10,19.10,19.10,19.10,20.71,20.71,20.71,20.71,20.71,20.71,22.45,22.45,22.45,22.45,22.45,22.45,24.49,24.49,24.49,24.49,24.49,24.49,27.01]
+    }
+  }
+};
+
+// [月齢, 配列インデックス] のノード点（線形補間用）
+const AGE_NODES = [
+  [0,0],[1,1],[2,2],[3,3],[4,4],[5,5],[6,6],[7,7],[8,8],[9,9],[10,10],[11,11],[12,12],
+  [15,13],[21,18],[27,24],[33,30],[39,36],[45,42],[51,48],[57,54],[63,60],[69,66],[75,72],[78,72]
+];
+
+/************ 画面 ************/
+function doGet() {
+  try {
+    requireStaff_();
+    openTarget_();
+  } catch (e) {
+    return HtmlService.createHtmlOutput('<div style="font:16px/1.7 sans-serif;padding:20px;white-space:pre-wrap">' + escapeHtml_(e.message) + '</div>')
+      .setTitle('身長・体重の入力').addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  }
+  return HtmlService.createHtmlOutputFromFile('staff-input')
+    .setTitle('身長・体重の入力')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+function escapeHtml_(s) {
+  return String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+}
+
+/************ 使える人の確認 ************/
+/**
+ * 開いた人自身の権限で動いているときだけ通す。
+ * 「自分として実行」で公開してしまうと、実行者（所有者）と開いた人が食い違うか、開いた人のメールが空になるので止まる。
+ * シートを編集できるかどうかは、openTarget_ と assertCanEdit_ で確かめる。
+ */
+function requireStaff_() {
+  const active = String(Session.getActiveUser().getEmail() || '').trim().toLowerCase();
+  const effective = String(Session.getEffectiveUser().getEmail() || '').trim().toLowerCase();
+  if (!active || active !== effective) {
+    throw new Error('この画面の公開設定が正しくありません。\nデプロイの「次のユーザーとして実行」を「ウェブアプリにアクセスしているユーザー」にしてください。');
+  }
+  return active;
+}
+
+function openTarget_() {
+  const raw = String(PropertiesService.getScriptProperties().getProperty(SPREADSHEET_ID_PROP) || '').trim();
+  if (!raw) throw new Error('スクリプトプロパティ ' + SPREADSHEET_ID_PROP + ' に、成長記録シートの URL を設定してください。');
+  const m = raw.match(/\/d\/([A-Za-z0-9_-]+)/);
+  try {
+    return SpreadsheetApp.openById(m ? m[1] : raw);
+  } catch (e) {
+    throw new Error('成長記録シートを開けませんでした。\n' + Session.getActiveUser().getEmail() +
+      ' に、シートの編集権限があるか確かめてください。別の Google アカウントでログインしているときは、切り替えてください。\n（' + e.message + '）');
+  }
+}
+
+function assertCanEdit_(sheet) {
+  if (!sheet.getRange(sheet.getMaxRows(), sheet.getMaxColumns()).canEdit()) {
+    throw new Error(Session.getActiveUser().getEmail() + ' は、成長記録シートを見ることはできますが、編集する権限がありません。シートの共有を「編集者」にしてください。');
+  }
+}
+
+/** 最初の設定の確認用。Apps Script の画面から実行し、実行ログを見る */
+function checkStaffSetup() {
+  requireStaff_();
+  const ss = openTarget_();
+  const d = getStaffData(null);
+  console.log('シート: ' + ss.getName() + '\n年月: ' + d.ym + '\n入力できる園児: ' + d.kids.length + ' 名' +
+    (d.notices.length ? '\n' + d.notices.join('\n') : ''));
+}
+
+/************ 読み込み ************/
+/**
+ * 画面に出す園児と値を返す。ym は 'YYYY-MM'（空なら今月）。選べるのは今月と先月。
+ * kids: { cid, name, grade, group, birthday, gender, noCol, cur: {h,w}, prev: {h,w} }
+ *   cur は { v: 数値か null, text: セルの文字 }。prev は新しい順の [年月, 数値]（最大3件。ありえない値は画面側で飛ばす）
+ */
+function getStaffData(ym) {
+  requireStaff_();
+  const ss = openTarget_();
+  const thisMonth = thisMonth_(ss);
+  const months = [thisMonth, addMonths_(thisMonth, -1)];
+  const target = ym ? String(ym) : thisMonth;
+  if (months.indexOf(target) === -1) throw new Error('入力できるのは、今月と先月の分です。画面を開き直してください。');
+
+  const sheets = getInputSheets_(ss);
+  if (!sheets.length) throw new Error('入力シート（' + SHEET_INPUT_PREFIX + '_…）が見つかりません。');
+  assertCanEdit_(sheets[0]);
+
+  const master = readMaster_(ss);
+  const notices = [];
+  const kids = [];
+  const seen = new Map();
+  const unknown = [];
+  const noCol = [];
+  sheets.forEach(sh => {
+    const t = readInputSheet_(sh);
+    if (!t) return;
+    const col = t.months.get(target);
+    if (!col) noCol.push(sh.getName());
+    t.rows.forEach(r => {
+      seen.set(r.cid, (seen.get(r.cid) || 0) + 1);
+      const m = master.get(r.cid);
+      if (!m) { unknown.push(r.cid); return; }
+      if (m.graduated) return;
+      const past = [...t.months.keys()].filter(k => k < target).sort().reverse();
+      const prev = { h: [], w: [] };
+      past.forEach(k => {
+        const c = t.months.get(k);
+        const p = { h: toNumberOrNull_(r.values[c.h]), w: toNumberOrNull_(r.values[c.w]) };
+        if (p.h === 0 && p.w === 0) return; // 両方 0 は未入力（縦持ちログと同じ扱い）
+        ['h', 'w'].forEach(x => { if (p[x] !== null && prev[x].length < 3) prev[x].push([k, p[x]]); });
+      });
+      const cell = x => {
+        if (!col) return { v: null, text: '' };
+        const raw = r.values[col[x]];
+        return { v: toNumberOrNull_(raw), text: cellText_(raw) };
+      };
+      const cur = { h: cell('h'), w: cell('w') };
+      if (cur.h.v === 0 && cur.w.v === 0) { cur.h.v = null; cur.w.v = null; }
+      kids.push(Object.assign({ cid: r.cid, noCol: !col, cur, prev }, splitClass_(m.cls), { name: m.name, birthday: m.birthday, gender: m.gender }));
+    });
+  });
+
+  const dup = [...seen].filter(([, n]) => n > 1).map(([cid]) => cid);
+  if (dup.length) notices.push('入力シートに child_id が2行以上あるため、保存できない園児がいます: ' + dup.join('、'));
+  if (noCol.length) notices.push(target + ' の列が無い入力シートがあります: ' + noCol.join('、') + '。成長記録シートの「★年度更新管理 → 各クラスに翌年度の列を追加」で足してください。');
+  if (unknown.length) notices.push('園児マスターに無い child_id があるため、出していません: ' + unknown.join('、'));
+  const lost = [...master].filter(([cid, m]) => !m.graduated && !seen.has(cid)).map(([, m]) => m.name);
+  if (lost.length) notices.push('入力シートに行が無いため、出していません: ' + lost.join('、'));
+
+  // クラスは入力シートの並び順に出す
+  const order = [...new Set(kids.map(c => c.grade))];
+  return { key: ss.getId().slice(-8), ym: target, months, order, kids, notices, rules: MEASURE_RULES, ref: GROWTH_REF, nodes: AGE_NODES };
+}
+
+/************ 保存 ************/
+/**
+ * 値を入力シートに書く。items: { id, cid, ym, k: 'h'|'w', v: 数値か null（消す）, base: 画面で見ていたセルの文字 }
+ * 返り値は items と同じ順の { id, status: 'ok'|'conflict'|'error', text, v, message }。
+ * - セルの今の値が base と違えば書かずに conflict を返す。もう同じ値が入っていれば ok（送り直しても二重にならない）。
+ * - 1件の失敗で、ほかの値の保存は止めない。
+ */
+function saveMeasures(items) {
+  requireStaff_();
+  if (!Array.isArray(items) || items.length === 0 || items.length > 50) throw new Error('保存する値の形式が正しくありません。');
+  const ss = openTarget_();
+  const thisMonth = thisMonth_(ss);
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) throw new Error('ほかの端末が保存中です。');
+  try {
+    const tables = getInputSheets_(ss).map(readInputSheet_).filter(Boolean);
+    return items.map(it => {
+      const id = it && it.id;
+      try {
+        return Object.assign({ id }, saveOne_(tables, it, thisMonth));
+      } catch (e) {
+        return { id, status: 'error', message: e.message };
+      }
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function saveOne_(tables, it, thisMonth) {
+  const ym = String(it.ym), k = it.k, v = it.v;
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym) || (k !== 'h' && k !== 'w')) throw new Error('保存する場所の形式が正しくありません。');
+  if (ym > thisMonth) throw new Error('まだ来ていない月には保存できません。');
+  if (v !== null && !(typeof v === 'number' && isFinite(v) && v > 0 && v < 1000)) throw new Error('値が正しくありません。');
+  const cid = normalizeId_(it.cid);
+
+  const hits = [];
+  tables.forEach(t => t.rows.forEach(r => { if (r.cid === cid) hits.push({ t, r }); }));
+  if (hits.length === 0) throw new Error('入力シートに、この園児の行が見つかりません。');
+  if (hits.length > 1) throw new Error('入力シートに、この園児の行が2つ以上あります。');
+  const { t, r } = hits[0];
+  const col = t.months.get(ym);
+  if (!col) throw new Error('「' + t.sheet.getName() + '」に ' + ym + ' の列がありません。');
+
+  const range = t.sheet.getRange(r.rowNum, col[k] + 1);
+  const now = range.getValues()[0][0];
+  const text = cellText_(now);
+  if (sameValue_(now, v)) return { status: 'ok', text };
+  if (text !== String(it.base == null ? '' : it.base)) return { status: 'conflict', text, v: toNumberOrNull_(now) };
+
+  // 読み込みのあとに並べ替えや列の追加があっても別の園児に書かないよう、書く直前と直後に行と列を確かめる
+  const here = () => normalizeId_(t.sheet.getRange(r.rowNum, t.idCol + 1).getValues()[0][0]) === cid &&
+    String(t.sheet.getRange(t.headerRow, col[k] + 1).getValues()[0][0]).trim() === ym + '_' + k;
+  const moved = '保存中に、入力シートの行か列が動きました。';
+  if (!here()) throw new Error(moved + 'もう一度送ってください。');
+  range.setValue(v === null ? '' : v);
+  SpreadsheetApp.flush();
+  const after = range.getValues()[0][0];
+  if (!here() || !sameValue_(after, v)) throw new Error(moved + '「' + t.sheet.getName() + '」の ' + r.rowNum + ' 行目あたりと、この園児の値を確かめてください。');
+  return { status: 'ok', text: cellText_(after) };
+}
+
+/************ シートの読み取り ************/
+/** 本体の getInputSheets_ と同じ決め方で、対象の入力シートを返す */
+function getInputSheets_(ss) {
+  const prop = String(PropertiesService.getScriptProperties().getProperty(INPUT_SHEETS_PROP) || '').trim();
+  if (prop) {
+    return prop.split(',').map(x => x.trim()).filter(Boolean).map(n => {
+      const sh = ss.getSheetByName(n);
+      if (!sh) throw new Error('スクリプトプロパティ ' + INPUT_SHEETS_PROP + ' に、存在しないシート名があります: ' + n);
+      return sh;
+    });
+  }
+  return ss.getSheets().filter(sh => {
+    const n = sh.getName();
+    return n.startsWith(SHEET_INPUT_PREFIX + '_') && !INPUT_SHEET_EXCLUDE_PATTERNS.some(re => re.test(n));
+  });
+}
+
+/** { sheet, headerRow, idCol, months: Map(ym → {h,w} 列番号 0始まり), rows: [{cid, rowNum, values}] }。見出しが無ければ null */
+function readInputSheet_(sheet) {
+  const values = sheet.getDataRange().getValues();
+  const hi = values.slice(0, 20).findIndex(r => r.includes('child_id'));
+  if (hi === -1) return null;
+  const idCol = values[hi].indexOf('child_id');
+  const found = new Map();
+  const dup = new Set();
+  values[hi].forEach((c, i) => {
+    const m = String(c).trim().match(/^(\d{4}-\d{2})_(h|w)$/);
+    if (!m) return;
+    if (!found.has(m[1])) found.set(m[1], {});
+    if (found.get(m[1])[m[2]] !== undefined) dup.add(m[1]);
+    found.get(m[1])[m[2]] = i;
+  });
+  // 身長と体重の列がそろい、重複の無い年月だけを使う
+  const months = new Map([...found].filter(([ym, c]) => c.h !== undefined && c.w !== undefined && !dup.has(ym)));
+  const rows = [];
+  for (let r = hi + 1; r < values.length; r++) {
+    if (String(values[r][idCol]).trim() === '') continue;
+    rows.push({ cid: normalizeId_(values[r][idCol]), rowNum: r + 1, values: values[r] });
+  }
+  return { sheet, headerRow: hi + 1, idCol, months, rows };
+}
+
+/** 園児マスターから、画面に必要な列だけを読む（token などは返さない） */
+function readMaster_(ss) {
+  const sh = ss.getSheetByName(SHEET_MASTER);
+  if (!sh) throw new Error('「' + SHEET_MASTER + '」シートが見つかりません。');
+  const values = sh.getDataRange().getValues();
+  const head = values[0].map(h => String(h).trim());
+  const at = n => head.indexOf(n);
+  ['child_id', 'name', 'class', 'birthday'].forEach(n => { if (at(n) === -1) throw new Error('園児マスターに「' + n + '」の列がありません。'); });
+  const gi = at('gender'), si = at(COL_STATUS);
+  const map = new Map();
+  values.slice(1).forEach(r => {
+    if (String(r[at('child_id')]).trim() === '') return;
+    const cid = normalizeId_(r[at('child_id')]);
+    if (map.has(cid)) return;
+    const g = gi === -1 ? '' : String(r[gi]).trim();
+    map.set(cid, {
+      name: String(r[at('name')]).replace(/[\u200B-\u200F\uFEFF]/g, '').trim(),
+      cls: String(r[at('class')]).trim(),
+      birthday: birthdayText_(r[at('birthday')]),
+      gender: g === '男' ? 'male' : g === '女' ? 'female' : null,
+      graduated: si !== -1 && String(r[si]).trim() === STATUS_GRADUATED,
+    });
+  });
+  return map;
+}
+
+/** 「ポピー1」→ { grade: 'ポピー', group: '1' }。末尾に数字が無ければ組なし */
+function splitClass_(cls) {
+  const m = String(cls).normalize('NFKC').match(/^(.*?)\s*(\d+)$/);
+  return m && m[1] ? { grade: m[1], group: m[2] } : { grade: String(cls) || '（クラスなし）', group: '' };
+}
+
+/** 'yyyy-MM-dd'。空欄・読めない値は null */
+function birthdayText_(v) {
+  const p = n => String(n).padStart(2, '0');
+  if (v instanceof Date) return isNaN(v.getTime()) ? null : v.getFullYear() + '-' + p(v.getMonth() + 1) + '-' + p(v.getDate());
+  const m = String(v == null ? '' : v).trim().match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  if (!m || Number(m[2]) < 1 || Number(m[2]) > 12 || Number(m[3]) < 1 || Number(m[3]) > 31) return null;
+  return m[1] + '-' + p(m[2]) + '-' + p(m[3]);
+}
+
+function thisMonth_(ss) { return Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'yyyy-MM').slice(0, 7); }
+function addMonths_(ym, n) {
+  const [y, m] = ym.split('-').map(Number);
+  const t = y * 12 + (m - 1) + n;
+  return Math.floor(t / 12) + '-' + String(t % 12 + 1).padStart(2, '0');
+}
+function normalizeId_(v) { return String(v || '').trim().replace(/^0+/, '') || '0'; }
+function toNumberOrNull_(v) {
+  if (v === null || v === undefined || typeof v === 'boolean' || v instanceof Date || (typeof v === 'string' && v.trim() === '')) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+function cellText_(v) { return v === null || v === undefined ? '' : String(v).trim(); }
+function sameValue_(cell, v) { return v === null ? cellText_(cell) === '' : toNumberOrNull_(cell) === v; }

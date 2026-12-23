@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<!-- 職員用「身長・体重の入力」画面。staff-code と一緒に、保護者用とは別の Apps Script プロジェクトに入れる -->
+<style>
+:root{--bg:#f3f3f1;--panel:#fff;--soft:#f1f2f3;--ink:#23272b;--sub:#5e666e;--line:#dcdfe2;--go:#2f5f8a;--goink:#fff;--pick:#e8eff5;--warn:#fff0cf;--warnink:#7a3d00}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.55 "Hiragino Sans","Noto Sans JP","Yu Gothic",Meiryo,sans-serif;overflow-x:clip}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;min-height:44px;touch-action:manipulation}
+button:focus-visible{outline:3px solid #5b9bd0;outline-offset:2px}
+h1,h2,h3,p{margin:0}
+.band{padding-inline:max(16px,calc((100vw - 1040px)/2))}
+header{padding-block:14px 12px;display:flex;align-items:center;justify-content:space-between;gap:12px}main{padding-bottom:24px}
+h1{white-space:nowrap;font-size:clamp(19px,2.6vw,24px);line-height:1.3;font-weight:700}
+.app{background:var(--panel);border-radius:12px;box-shadow:0 0 0 1px var(--line);overflow:hidden}
+.top{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line)}
+.seg{display:flex;flex-wrap:wrap;gap:4px;background:var(--soft);border-radius:9px;padding:3px}
+.seg button{border-radius:7px;padding:2px 13px;font-weight:700;white-space:nowrap}
+.seg [aria-pressed=true]{background:var(--go);color:var(--goink)}
+.opts{display:flex;gap:8px 16px;flex-wrap:wrap}.opts label{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--sub);white-space:nowrap}
+select{font:inherit;font-size:16px;font-weight:500;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:4px 10px}select:focus-visible{outline:3px solid #5b9bd0;outline-offset:2px}
+.sex{font-size:14px;font-weight:700;color:var(--sub);padding:8px 10px 2px}
+.seg small{font-size:13px;opacity:.85;margin-left:5px;font-variant-numeric:tabular-nums}
+.two{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,8fr)}
+.list{border-right:1px solid var(--line);padding:12px}
+.sum{display:flex;font-size:14px;white-space:nowrap;justify-content:space-between;font-weight:700;padding:0 6px}
+.bar{height:8px;border-radius:4px;background:var(--soft);margin:6px 6px 10px;overflow:hidden}.bar i{display:block;height:100%;background:var(--go)}
+.kid{display:flex;width:100%;align-items:center;justify-content:space-between;gap:8px;padding:4px 10px;border-radius:8px;text-align:left}
+.kid b{font-weight:500;white-space:nowrap}.kid b small{display:block;font-size:13px;font-weight:400;line-height:1.35;color:var(--sub);font-variant-numeric:tabular-nums}.kid span{font-size:14px;color:var(--sub);text-align:right;font-variant-numeric:tabular-nums}
+.kid.on{background:var(--pick);box-shadow:inset 0 0 0 2px var(--go)}
+.kid .todo{color:var(--go);font-weight:700}
+.entry{padding:14px 18px 18px;min-height:590px;display:flex;flex-direction:column;gap:12px}
+.who{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.who h2{font-size:27px;line-height:1.2;font-weight:700}
+.who p{font-size:14px;color:var(--sub)}
+.ghost{border-radius:8px;padding:4px 14px;background:var(--soft);font-weight:700;white-space:nowrap}
+.back{display:none}
+.boxes{display:grid;grid-template-columns:1fr 1fr;gap:10px}.boxes.one{grid-template-columns:1fr}
+.box{text-align:left;border-radius:10px;padding:8px 14px;background:var(--soft);font-size:14px;line-height:1.4}
+.box.on{background:var(--panel);box-shadow:inset 0 0 0 3px var(--go)}
+.box strong{display:block;font-size:40px;line-height:1.2;font-weight:700;font-variant-numeric:tabular-nums;min-height:48px;white-space:nowrap}
+.box strong small{font-size:17px;margin-left:3px}.box .e{opacity:.3}
+.box span{display:block;color:var(--sub);font-variant-numeric:tabular-nums}.box .lb{display:flex;justify-content:space-between;align-items:baseline;color:inherit;height:24px;white-space:nowrap}.lb em{font-style:normal;font-weight:700;font-size:17px}.box .pv{border-top:1px solid var(--line);margin-top:4px;padding-top:6px}.pv b{display:block;font-size:28px;line-height:1.25;font-weight:700;color:var(--ink);white-space:nowrap}.pv small{font-size:15px;margin-left:2px}
+.keys{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;flex:1}
+.keys button{background:var(--soft);border-radius:9px;font-size:26px;font-weight:500;min-height:58px}.keys button:active{background:var(--line)}
+.keys .d{font-size:18px}
+.go{background:var(--go);color:var(--goink);border-radius:9px;min-height:60px;font-size:19px;font-weight:700;padding:6px 14px}
+.go:disabled{opacity:.4;cursor:default}
+.warn{background:var(--warn);border-radius:10px;padding:16px;display:grid;gap:12px;flex:1;align-content:start}
+.warn h3{font-size:20px;color:var(--warnink)}
+.warn ul{margin:0;padding-left:1.2em}
+.cmp{display:flex;gap:10px 26px;flex-wrap:wrap;font-size:14px}.cmp b{display:block;font-size:26px;line-height:1.2;font-variant-numeric:tabular-nums}
+.plain{background:var(--panel);border-radius:9px;padding:10px 14px;font-weight:700}
+.done{margin:auto;text-align:center;display:grid;gap:14px;justify-items:center;max-width:26em}.done h2{font-size:27px;line-height:1.3}
+.msg{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 16px;min-height:52px;background:var(--soft);border-top:1px solid var(--line);font-size:15px}
+.msg button{font-weight:700;text-decoration:underline;white-space:nowrap}
+.phone{display:none!important}
+.net{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--sub);text-align:right}.net.bad{color:var(--warnink);font-weight:700}
+.net button{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:2px 14px;color:var(--ink);font-weight:500;white-space:nowrap}
+.note{background:var(--warn);border-radius:10px;padding:12px 16px;margin-bottom:10px;font-size:15px}.note div{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.note button{background:var(--panel);border-radius:8px;padding:4px 16px;font-weight:700}
+.wait{padding:60px 20px;text-align:center}.wait .go{margin-top:16px;padding:6px 28px}
+.tip{font-size:14px;color:var(--sub)}
+@media(max-width:640px){header{padding-block:10px}.seg.cls{display:none}.phone{display:flex!important}.opts{width:100%;flex-wrap:nowrap;gap:8px}.opts label{flex:1;display:block;font-size:13px}.opts select{display:block;width:100%;padding:4px 6px}.two{display:block}.list{border:0}
+.app[data-view=list] .entry,.app[data-view=entry] .list,.app[data-view=entry] .top{display:none}.back{display:block}.entry{padding:12px;min-height:0}
+.top{padding:10px}.seg{width:100%}.seg button{flex:1;padding:2px 4px;font-size:15px}.who h2{font-size:23px}.box strong{font-size:33px}.box{padding:8px 10px}.pv b{font-size:24px}.pv small{font-size:13px}}
+</style></head><body>
+<header class="band"><h1>身長・体重の入力</h1><div class="net" id="net" role="status"></div></header>
+<main class="band"><div id="notes"></div><div class="app" id="app"></div></main>
+<script>
+(function () {
+'use strict';
+const L = { h: '身長', w: '体重' }, U = { h: 'cm', w: 'kg' };
+let RULES, REF, NODES; // サーバー（staff-code）から受け取る
+
+/* ===== 判定（本体の measure-check-code と同じ結果になること。tests/staff-app.test.js で比べている） ===== */
+/* CHECK-BEGIN */
+const r1 = n => Math.round(n * 10) / 10, r2 = n => Math.round(n * 100) / 100;
+const monthsBetween = (a, b) => { const [y, m] = a.split('-').map(Number), [Y, M] = b.split('-').map(Number); return (Y - y) * 12 + M - m; };
+function lookup(gender, k, age) {
+  if (!gender || age == null || age < 0 || age > 78) return null;
+  const ref = REF[gender][k === 'h' ? 'height' : 'weight'];
+  for (let i = 0; i < NODES.length - 1; i++) {
+    const [a0, i0] = NODES[i], [a1, i1] = NODES[i + 1];
+    if (age < a0 || age > a1) continue;
+    const t = (age - a0) / (a1 - a0), at = p => r2(ref[p][i0] + t * (ref[p][i1] - ref[p][i0]));
+    return { p3: at('p3'), p50: at('p50'), p97: at('p97') };
+  }
+  return null;
+}
+const ageAt = (c, ym) => (c.birthday ? monthsBetween(c.birthday, ym) : null);
+const inRange = (k, v) => v >= RULES.range[k][0] && v <= RULES.range[k][1];
+const bandOf = ref => [r1(ref.p50 - (ref.p50 - ref.p3) * RULES.bandFactor), r1(ref.p50 + (ref.p97 - ref.p50) * RULES.bandFactor)];
+function side(c, k, v, ym) {
+  const ref = lookup(c.gender, k, ageAt(c, ym));
+  if (!ref) return '';
+  const [lo, hi] = bandOf(ref);
+  return v < lo ? 'low' : v > hi ? 'high' : '';
+}
+function riseLimit(c, k, from, to) {
+  const months = monthsBetween(from, to), age = ageAt(c, from);
+  const skip = age != null && age < RULES.infantMonths ? 0 : 1;
+  const a = age == null ? null : lookup(c.gender, k, age + skip), b = age == null ? null : lookup(c.gender, k, age + months);
+  const growth = a && b ? b.p50 - a.p50 : (months - skip) * RULES.fallbackGrowth[k];
+  return r1(RULES.rise[k] + Math.max(0, growth));
+}
+/** 前回の値: いちばん新しい、ありえる範囲の値。[年月, 値] か null */
+const prevOf = (c, k) => c.prev[k].find(p => inRange(k, p[1])) || null;
+/** 気になる点を返す。{ codes, out: 文の一覧, fix: 小数点を直した値か null } */
+function check(c, k, v, ym) {
+  const codes = [], out = [], prev = prevOf(c, k);
+  if (!inRange(k, v)) {
+    const ref = lookup(c.gender, k, ageAt(c, ym)), [lo, hi] = ref ? bandOf(ref) : RULES.range[k];
+    const fix = [v / 10, v * 10, v / 100].map(r1).find(x => x >= lo && x <= hi);
+    const o = k === 'h' ? 'w' : 'h', op = prevOf(c, o);
+    const swap = fix === undefined && op && Math.abs(v - op[1]) <= Math.max(2, op[1] * 0.1);
+    return { codes: ['range'], out: [swap ? L[o] + 'の値ではありませんか' : L[k] + 'としてありえない値です'], fix: fix === undefined ? null : fix };
+  }
+  if (prev) {
+    const d = r1(v - prev[1]), m = monthsBetween(prev[0], ym), lim = riseLimit(c, k, prev[0], ym);
+    if (d <= -(k === 'h' ? RULES.heightDrop : RULES.weightDrop)) { codes.push('drop'); out.push('前回より ' + fmt(-d) + U[k] + (k === 'h' ? ' 縮んでいます' : ' 減っています')); }
+    else if (d >= lim) { codes.push('rise'); out.push(m + 'か月で ' + fmt(d) + U[k] + ' 増えています（目安は ' + fmt(lim) + U[k] + ' 未満）'); }
+  }
+  const s = side(c, k, v, ym);
+  if (s && !(prev && side(c, k, prev[1], prev[0]) === s)) { codes.push(s); out.push('月齢の標準より大きく' + (s === 'low' ? '下' : '上') + 'です'); }
+  return { codes, out, fix: null };
+}
+/** 数字ボタンの並びを値にする。小数点が無くて大きすぎるときは、最後の1桁を小数とみなす（985 → 98.5、148 → 14.8、92 → 9.2） */
+function parse(b, k) {
+  if (!b || b === '.') return null;
+  const n = Number(b);
+  return r2(b.indexOf('.') === -1 && n > RULES.range[k][1] ? n / 10 : n);
+}
+function fmt(n) { return Number.isInteger(r2(n) * 10) || Math.abs(r2(n) * 10 - Math.round(r2(n) * 10)) < 1e-6 ? n.toFixed(1) : r2(n).toFixed(2); }
+/* CHECK-END */
+
+const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const $ = id => document.getElementById(id);
+// 端末への控え。使えないブラウザでも、画面を開いているあいだは動く
+const store = {
+  get(k, d) { try { const v = JSON.parse(localStorage.getItem('staff:' + k)); return v == null ? d : v; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('staff:' + k, JSON.stringify(v)); } catch (e) {} },
+};
+
+let D = null;           // サーバーから読んだ園児と値
+let err = '';           // 読み込みの失敗
+let Q = [];             // まだ保存できていない値 { id, cid, ym, k, v, base, p? }。p は人の判断が要るもの
+let off = {};           // お休みの印（この端末だけ）
+let sending = false, tries = 0, timer = null, saves = 0, sentIds = [], netErr = '', loading = false;
+const S = { grade: '', group: '', sex: '', mode: 'hw', sel: null, f: 'h', buf: '', neu: 1, warn: null, last: null, msg: '', view: 'list' };
+
+/* ===== 通信 ===== */
+/** 返事が来ないまま止まることがあるため、45秒であきらめる。送り直しても二重にはならない */
+function call(name, arg, ok, ng) {
+  let done = false;
+  const end = f => x => { if (done) return; done = true; clearTimeout(t); f(x); };
+  const t = setTimeout(end(() => ng({ message: '返事がありません' })), 45000);
+  google.script.run.withSuccessHandler(end(ok)).withFailureHandler(end(ng))[name](arg);
+}
+function load(ym) {
+  if (loading) return;
+  loading = true; const at = saves; if (!D) err = ''; draw();
+  call('getStaffData', ym || null, d => {
+    loading = false;
+    if (D && at !== saves) return load(ym); // 読んでいる間に保存したものがあれば、読み直す
+    const first = !D, changed = D && D.ym !== d.ym;
+    D = d; err = ''; RULES = d.rules; REF = d.ref; NODES = d.nodes;
+    D.kids.sort((a, b) => (a.birthday || '9999') < (b.birthday || '9999') ? -1 : (a.birthday || '9999') > (b.birthday || '9999') ? 1 : 0);
+    if (first) { Q = store.get('q:' + D.key, []); const v = store.get('view', {}); ['grade', 'group', 'sex', 'mode'].forEach(k => { if (typeof v[k] === 'string') S[k] = v[k]; }); }
+    off = store.get('off:' + D.key + ':' + D.ym, {});
+    Q.forEach(overlay);
+    fitView();
+    if (first || changed) { S.sel = null; S.msg = ''; next(); }
+    else if (S.sel && !kid(S.sel)) { S.sel = null; next(); }
+    else if (S.sel && S.neu && !S.warn) ready();
+    draw(); send();
+  }, e => { loading = false; err = e.message || '読み込めませんでした'; if (D) { S.msg = '最新の値を読み込めませんでした'; err = ''; } draw(); });
+}
+function overlay(it) { const c = D && it.ym === D.ym && kid(it.cid); if (c) c.cur[it.k] = { v: it.v, text: c.cur[it.k].text }; }
+const keep = () => store.set('q:' + D.key, Q);
+/** 値を画面に反映し、保存待ちに入れる */
+function put(cid, k, v) {
+  const c = kid(cid), waiting = Q.find(x => x.cid === cid && x.k === k && x.ym === D.ym && sentIds.indexOf(x.id) === -1);
+  const sent = Q.find(x => x.cid === cid && x.k === k && x.ym === D.ym && sentIds.indexOf(x.id) !== -1);
+  if (waiting) waiting.v = v;
+  else Q.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), cid, ym: D.ym, k, v, base: sent ? (sent.v === null ? '' : String(sent.v)) : c.cur[k].text });
+  c.cur[k] = { v, text: c.cur[k].text };
+  keep(); send();
+}
+function send() {
+  if (sending || !D) return;
+  const items = Q.filter(x => !x.p).slice(0, 20);
+  if (!items.length) { tries = 0; netErr = ''; return net(); }
+  sending = true; sentIds = items.map(x => x.id); clearTimeout(timer); net();
+  call('saveMeasures', items, res => {
+    sending = false; sentIds = []; tries = 0; netErr = ''; saves++;
+    res.forEach(settle);
+    keep(); draw(); send();
+  }, e => {
+    sending = false; sentIds = []; netErr = e.message || '通信できません'; tries++;
+    // 送っている間に入れ直した値があれば、新しいほうだけを残す
+    Q = Q.filter((x, i) => { const j = Q.findIndex((y, n) => n > i && y.cid === x.cid && y.k === x.k && y.ym === x.ym); if (j === -1) return true; Q[j].base = x.base; return false; });
+    keep(); net(); timer = setTimeout(send, Math.min(60000, 5000 * tries));
+  });
+}
+function settle(r) {
+  const i = Q.findIndex(x => x.id === r.id);
+  if (i === -1) return;
+  const it = Q[i], c = it.ym === D.ym && kid(it.cid), later = Q.find((x, n) => n > i && x.cid === it.cid && x.k === it.k && x.ym === it.ym);
+  if (r.status === 'ok') { Q.splice(i, 1); if (c) c.cur[it.k].text = r.text; if (later) later.base = r.text; return; }
+  if (later) { it.v = later.v; Q.splice(Q.indexOf(later), 1); }
+  it.p = r.status === 'conflict' ? { t: 'conflict', text: r.text, v: r.v } : { t: 'error', msg: r.message };
+}
+
+/* ===== 園児の選び方 ===== */
+const kid = cid => D.kids.find(c => c.cid === cid);
+const grades = () => D.kids.map(c => c.grade).filter((g, i, a) => a.indexOf(g) === i).sort((a, b) => D.order.indexOf(a) - D.order.indexOf(b));
+const groups = g => D.kids.filter(c => c.grade === g).map(c => c.group).filter((x, i, a) => a.indexOf(x) === i).sort();
+const pick = (g, q, s) => {
+  const l = D.kids.filter(c => c.grade === g && (q === '*' || c.group === q) && (s !== 'm' && s !== 'f' || c.gender === (s === 'm' ? 'male' : 'female')));
+  const rank = c => (c.gender === 'male' ? 0 : c.gender === 'female' ? 1 : 2);
+  return s === 'mf' ? [0, 1, 2].reduce((a, n) => a.concat(l.filter(c => rank(c) === n)), []) : l;
+};
+const kids = () => pick(S.grade, S.group, S.sex);
+function fitView() {
+  const g = grades();
+  if (g.indexOf(S.grade) === -1) S.grade = g[0] || '';
+  const q = groups(S.grade);
+  if (q.length < 2) S.group = '*'; else if (S.group !== '*' && q.indexOf(S.group) === -1) S.group = q[0];
+  if (['', 'mf', 'm', 'f'].indexOf(S.sex) === -1) S.sex = '';
+  if (['hw', 'h', 'w'].indexOf(S.mode) === -1) S.mode = 'hw';
+}
+const label = (g, q, s) => g + (q === '*' ? '' : q === '' ? '（組なし）' : q + '組') + (s === 'm' ? 'の男の子' : s === 'f' ? 'の女の子' : '');
+const val = (c, k) => c.cur[k].v;
+const need = c => !c.noCol && !off[c.cid] && S.mode.split('').some(k => val(c, k) == null);
+const full = c => val(c, 'h') != null && val(c, 'w') != null;
+/** いまの表示が終わったら、次に開く組 */
+function onward() {
+  const o = [], half = S.sex === 'm' || S.sex === 'f';
+  if (half) o.push([S.grade, S.group, S.sex === 'm' ? 'f' : 'm']);
+  (S.sex ? [S.sex, ''] : ['']).forEach(s => [S.grade].concat(grades()).forEach(g => groups(g).forEach(q => o.push([g, groups(g).length < 2 ? '*' : q, s]))));
+  return o.find(a => pick(a[0], a[1], a[2]).some(need));
+}
+function jump(g, q, s) { S.grade = g; S.group = q; S.sex = s; fitView(); store.set('view', { grade: S.grade, group: S.group, sex: S.sex, mode: S.mode }); S.msg = ''; S.sel = null; next(); }
+
+/* ===== 入力 ===== */
+function open(cid, f) { const c = kid(cid); S.sel = cid; S.f = f || S.mode.split('').find(k => val(c, k) == null) || S.mode[0]; ready(); }
+function ready() { const x = S.sel && val(kid(S.sel), S.f); S.buf = x == null ? '' : fmt(x); S.neu = 1; S.warn = null; }
+function next() { const l = kids(), i = l.findIndex(c => c.cid === S.sel), n = l.slice(i + 1).concat(l.slice(0, i + 1)).find(need); if (n) open(n.cid); else { S.sel = null; S.warn = null; } }
+const snap = c => ({ cid: c.cid, off: off[c.cid], h: val(c, 'h'), w: val(c, 'w'), odd: ['h', 'w'].some(k => val(c, k) == null && c.cur[k].text !== ''), ok: Object.assign({}, okd[c.cid]) });
+const okd = {}; // その場で確かめた値
+function setOff(cid, v) { if (v) off[cid] = 1; else delete off[cid]; store.set('off:' + D.key + ':' + D.ym, off); }
+function commit(v, ok) {
+  const c = kid(S.sel);
+  if (!S.last || S.last.cid !== c.cid || S.last.closed) S.last = snap(c);
+  if (val(c, S.f) !== v) put(c.cid, S.f, v);
+  okd[c.cid] = Object.assign({}, okd[c.cid]); if (ok) okd[c.cid][S.f] = v; else delete okd[c.cid][S.f];
+  setOff(c.cid, 0);
+  if (S.mode === 'hw' && S.f === 'h') { S.f = 'w'; S.msg = ''; ready(); }
+  else { S.last.closed = 1; S.msg = c.name + 'さんの値を入れました'; next(); }
+}
+function go() {
+  const c = S.sel && kid(S.sel);
+  if (!c || S.warn || c.noCol) return;
+  const v = parse(S.buf, S.f);
+  if (v == null || v <= 0) return;
+  if (okd[c.cid] && okd[c.cid][S.f] === v) return commit(v, 1);
+  const r = check(c, S.f, v, D.ym);
+  if (r.out.length) S.warn = { v, out: r.out, fix: r.fix }; else commit(v);
+}
+function press(k) {
+  if (!S.sel || S.warn) return;
+  if (k === 'del') S.buf = S.neu ? '' : S.buf.slice(0, -1);
+  else {
+    const b = S.neu ? '' : S.buf;
+    if (k === '.' && (b.indexOf('.') !== -1 || !b)) return;
+    if (/\.\d\d$/.test(b) || (k !== '.' && b.indexOf('.') === -1 && b.length >= 4)) return;
+    S.buf = b + k;
+  }
+  S.neu = 0;
+}
+const act = {
+  grade(x) { S.view = 'list'; const q = groups(x); jump(x, q.indexOf(S.group) === -1 ? (q.length > 1 ? q[0] : '*') : S.group, S.sex); },
+  group(x) { S.view = 'list'; jump(S.grade, x, S.sex); },
+  sex(x) { S.view = 'list'; jump(S.grade, S.group, x); },
+  mode(x) { S.mode = x; S.msg = ''; jump(S.grade, S.group, S.sex); },
+  ym(x) { S.view = 'list'; load(x); }, reload() { load(D ? D.ym : null); },
+  on() { const a = onward(); if (a) jump(a[0], a[1], a[2]); },
+  kid(x) { open(x); S.msg = ''; S.view = 'entry'; }, back() { S.view = 'list'; S.warn = null; },
+  f(x) { S.f = x; ready(); }, k: press, go,
+  off() { const c = kid(S.sel); S.last = Object.assign(snap(c), { closed: 1 }); if (off[c.cid]) { setOff(c.cid, 0); S.msg = ''; ready(); } else { setOff(c.cid, 1); S.msg = c.name + 'さんをお休みにしました'; next(); } },
+  redo() { S.warn = null; S.buf = ''; S.neu = 1; }, fix() { commit(S.warn.fix); }, ok() { commit(S.warn.v, 1); },
+  undo() {
+    const l = S.last, c = kid(l.cid); S.last = null; S.msg = '';
+    ['h', 'w'].forEach(k => { if (val(c, k) !== l[k]) put(c.cid, k, l[k]); });
+    okd[c.cid] = l.ok; setOff(c.cid, l.off);
+    S.grade = c.grade; if (S.group !== '*') S.group = c.group; if ((S.sex === 'm' || S.sex === 'f') && pick(S.grade, S.group, S.sex).indexOf(c) === -1) S.sex = '';
+    open(c.cid); S.view = 'entry';
+  },
+  // 保存できなかった値の始末
+  theirs(id) { const it = drop(id), c = it.ym === D.ym && kid(it.cid); if (c) { c.cur[it.k] = { v: it.p.v, text: it.p.text }; if (S.sel === it.cid) ready(); } },
+  mine(id) { const it = Q.find(x => x.id === id); it.base = it.p.text; delete it.p; keep(); send(); },
+  retry(id) { delete Q.find(x => x.id === id).p; keep(); send(); },
+  drop(id) { drop(id); load(D.ym); },
+};
+function drop(id) { const it = Q.find(x => x.id === id); Q = Q.filter(x => x.id !== id); keep(); return it; }
+
+/* ===== 表示 ===== */
+const day = b => (b ? b.split('-').map(Number).join('/') : '生年月日なし');
+const status = c => {
+  if (c.noCol) return '列がありません';
+  if (off[c.cid]) return 'お休み';
+  const odd = ['h', 'w'].find(k => val(c, k) == null && c.cur[k].text !== '');
+  if (odd) return '<span class="todo">' + L[odd] + 'が読めない値</span>';
+  const h = val(c, 'h'), w = val(c, 'w'), o = okd[c.cid];
+  if (h != null && w != null) return (o && (o.h === h || o.w === w) ? '確認済み ' : '') + fmt(h) + ' / ' + fmt(w);
+  return '<span class="todo">' + (h != null ? '体重がまだ' : w != null ? '身長がまだ' : 'まだ') + '</span>';
+};
+const prevLabel = p => (p[0].slice(0, 4) === D.ym.slice(0, 4) || monthsBetween(p[0], D.ym) < 12 ? '' : p[0].slice(0, 4) + '年') + Number(p[0].slice(5)) + '月';
+function box(c, k) {
+  const on = S.f === k, raw = on ? S.buf : val(c, k) == null ? '' : fmt(val(c, k)), v = parse(raw, k), p = prevOf(c, k);
+  const d = v == null || !p ? null : r2(v - p[1]);
+  const show = v == null ? '<span class="e" style="display:inline;color:inherit">--.-</span>' : raw.slice(-1) === '.' || (raw.indexOf('.') === -1 && v === Number(raw)) ? raw : fmt(v);
+  return `<button class="box${on ? ' on' : ''}" data-a="f" data-x="${k}"><span class="lb">${L[k]}<em>${d == null ? '' : '差 ' + (d > 0 ? '+' : d < 0 ? '−' : '±') + fmt(Math.abs(d))}</em></span><strong>${show}<small>${U[k]}</small></strong><span class="pv">${p ? `前回（${prevLabel(p)}）<b>${fmt(p[1])}<small>${U[k]}</small></b>` : '前回<b>なし</b>'}</span></button>`;
+}
+function entry() {
+  if (!S.sel) {
+    const l = kids(), o = l.filter(c => off[c.cid]), n = onward();
+    if (!l.length) return '<div class="done"><p>この条件に当てはまる園児はいません。</p><button class="ghost back" data-a="back">一覧に戻る</button></div>';
+    if (l.every(c => c.noCol)) return `<div class="done"><h2>${Number(D.ym.slice(5))}月の列がありません</h2><p>入力シートに列を足すと、入力できるようになります。</p><button class="ghost back" data-a="back">一覧に戻る</button></div>`;
+    return `<div class="done"><h2>${esc(label(S.grade, S.group, S.sex))}は${S.mode === 'hw' ? '測定' : L[S.mode]}が終わりました</h2><p>${o.length ? 'お休み: ' + o.map(c => esc(c.name) + 'さん').join('、') + '。登園した日に、一覧から名前を押して入力できます。' : '全員の値が入っています。'}</p>${n ? `<button class="go" data-a="on">${esc(label(n[0], n[1], n[2]))}へ進む</button>` : ''}<p class="tip">保護者の画面には、管理者が「縦持ちログ更新」をしたあとに出ます。</p><button class="ghost back" data-a="back">一覧を見る</button></div>`;
+  }
+  const c = kid(S.sel), k = S.f, W = S.warn, a = ageAt(c, D.ym), v = parse(S.buf, k), p = prevOf(c, k), odd = val(c, k) == null && c.cur[k].text !== '';
+  const info = [label(c.grade, c.group || '*'), c.gender === 'male' ? '男' : c.gender === 'female' ? '女' : '', c.birthday ? day(c.birthday) + '生まれ（' + Math.floor(a / 12) + '歳' + a % 12 + 'か月）' : '生年月日なし'].filter(Boolean).join('・');
+  return `<div class="who"><button class="ghost back" data-a="back">一覧</button><div style="flex:1"><h2>${esc(c.name)}</h2><p>${esc(info)}</p></div><button class="ghost" data-a="off">${off[c.cid] ? 'お休みを取り消す' : 'お休み'}</button></div>
+<div class="boxes${S.mode === 'hw' ? '' : ' one'}">${S.mode.split('').map(x => box(c, x)).join('')}</div>` +
+  (c.noCol ? `<div class="warn"><h3>入力できません</h3><p>この園児の入力シートに、${Number(D.ym.slice(5))}月の列がありません。</p></div>`
+  : W ? `<div class="warn" role="alert"><h3>${L[k]}を確かめてください</h3><ul>${W.out.map(t => '<li>' + esc(t) + '</li>').join('')}</ul><div class="cmp">${p ? `<div>前回（${prevLabel(p)}）<b>${fmt(p[1])}${U[k]}</b></div>` : ''}<div>今回<b>${fmt(W.v)}${U[k]}</b></div></div>
+${W.fix != null ? `<button class="go" data-a="fix">${fmt(W.fix)}${U[k]} に直す</button><button class="plain" data-a="redo">入れなおす</button>` : '<button class="go" data-a="redo">入れなおす</button>'}<button class="plain" data-a="ok">測りなおしても同じなので、この値で保存</button></div>`
+  : `${odd ? `<p class="tip">入力シートに「${esc(c.cur[k].text)}」と入っていて、数字として読めません。入れなおしてください。</p>` : ''}<div class="keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9, '.', 0].map(n => `<button data-a="k" data-x="${n}"${n === '.' ? ' aria-label="小数点"' : ''}>${n}</button>`).join('')}<button class="d" data-a="k" data-x="del">消す</button></div>
+<button class="go" data-a="go"${v == null || v <= 0 ? ' disabled' : ''}>${S.mode === 'hw' && k === 'h' ? '次は体重' : '保存して次の子へ'}</button>`);
+}
+const sel = (a, t, o, now, cls) => `<label class="${cls || ''}">${t}<select id="${a}-s" data-s="${a}">${o.map(([v, n]) => `<option value="${esc(v)}"${v === now ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label>`;
+function net() {
+  const n = Q.filter(x => !x.p).length, bad = n && netErr;
+  $('net').className = 'net' + (bad ? ' bad' : '');
+  $('net').innerHTML = `<span>${!D ? '' : loading ? '読み込み中' : bad ? `まだ保存できていない値が${n}件。画面を閉じないでください（${esc(netErr)}）` : n ? '保存中' : '保存済み'}</span>${D ? `<button data-a="${bad ? 'resend' : 'reload'}">${bad ? '送り直す' : '最新にする'}</button>` : ''}`;
+}
+act.resend = () => send();
+function notes() {
+  const who = it => { const c = kid(it.cid); return esc((c ? c.name + 'さん' : 'child_id ' + it.cid) + 'の' + Number(it.ym.slice(5)) + '月の' + L[it.k]); };
+  const mine = it => (it.v === null ? '空欄' : fmt(it.v) + U[it.k]);
+  $('notes').innerHTML = Q.filter(x => x.p).map(it => it.p.t === 'conflict'
+    ? `<div class="note" role="alert">${who(it)}は、画面を開いたあとにシートの値が変わっています。シートは「${esc(it.p.text || '空欄')}」、この端末は「${mine(it)}」です。<div><button data-a="theirs" data-x="${esc(it.id)}">シートの値を残す</button><button data-a="mine" data-x="${esc(it.id)}">この端末の値にする</button></div></div>`
+    : `<div class="note" role="alert">${who(it)}（${mine(it)}）を保存できませんでした。${esc(it.p.msg)}<div><button data-a="retry" data-x="${esc(it.id)}">もう一度送る</button><button data-a="drop" data-x="${esc(it.id)}">この値を取り消す</button></div></div>`).join('') +
+    (D ? D.notices.map(t => `<div class="note">${esc(t)}</div>`).join('') : '');
+}
+function draw() {
+  const app = $('app'), A = document.activeElement && document.activeElement.dataset;
+  net();
+  if (!D) { app.innerHTML = `<div class="wait">${err ? '<p>読み込めませんでした。' + esc(err) + '</p><button class="go" data-a="reload">もう一度読み込む</button>' : '読み込んでいます'}</div>`; return; }
+  notes();
+  const key = A && A.a && app.contains(document.activeElement) ? `[data-a="${A.a}"]` + (A.x ? `[data-x="${CSS.escape(A.x)}"]` : '') : '';
+  const l = kids(), n = l.filter(full).length, o = l.filter(c => off[c.cid]).length, G = grades(), q = groups(S.grade), cnt = g => { const a = pick(g, '*', ''); return a.filter(full).length + '/' + a.length; };
+  app.dataset.view = S.view;
+  app.innerHTML = `<div class="top"><div class="seg cls" role="group" aria-label="クラス">${G.map(g => `<button data-a="grade" data-x="${esc(g)}" aria-pressed="${g === S.grade}">${esc(g)}<small>${cnt(g)}</small></button>`).join('')}</div>
+<div class="opts phone">${sel('grade', 'クラス', G.map(g => [g, g + '（' + cnt(g) + '）']), S.grade)}</div>
+${q.length > 1 ? `<div class="seg" role="group" aria-label="組">${q.map(x => [x, x === '' ? '組なし' : x + '組']).concat([['*', '全員']]).map(([x, t]) => `<button data-a="group" data-x="${esc(x)}" aria-pressed="${x === S.group}">${esc(t)}</button>`).join('')}</div>` : ''}
+<div class="opts">${sel('ym', '月', D.months.map(m => [m, Number(m.slice(5)) + '月']), D.ym)}${sel('sex', '男女', [['', '分けない'], ['mf', '男女別に並べる'], ['m', '男の子だけ'], ['f', '女の子だけ']], S.sex)}${sel('mode', '測るもの', [['hw', '身長と体重'], ['h', '身長だけ'], ['w', '体重だけ']], S.mode)}</div></div>
+<div class="two"><div class="list"><div class="sum"><span>生年月日順</span><span>${n}/${l.length}人${o ? '・お休み' + o : ''}</span></div><div class="bar"><i style="width:${l.length ? n / l.length * 100 : 0}%"></i></div>${l.map((c, i) => (S.sex === 'mf' && (!i || l[i - 1].gender !== c.gender) ? `<div class="sex">${c.gender === 'male' ? '男の子' : c.gender === 'female' ? '女の子' : '性別なし'}</div>` : '') + `<button class="kid${c.cid === S.sel ? ' on' : ''}" data-a="kid" data-x="${esc(c.cid)}"><b>${esc(c.name)}<small>${day(c.birthday)}${S.group === '*' && q.length > 1 && c.group ? '・' + esc(c.group) + '組' : ''}</small></b><span>${status(c)}</span></button>`).join('')}</div><div class="entry">${entry()}</div></div>
+<div class="msg" role="status"><span>${esc(S.msg || '小数点は押さなくても入ります（985 なら 98.5）')}</span>${S.msg && S.last && !S.last.odd ? '<button data-a="undo">取り消す</button>' : ''}</div>`;
+  if (A && A.s && $(A.s + '-s')) $(A.s + '-s').focus({ preventScroll: true });
+  if (key && app.querySelector(key)) app.querySelector(key).focus({ preventScroll: true });
+}
+function run(a, x) {
+  const v = S.view; act[a](x); draw();
+  if (S.view === 'entry' && v !== 'entry' && innerWidth <= 640) $('app').scrollIntoView();
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) run(b.dataset.a, b.dataset.x); });
+document.addEventListener('change', e => { const a = e.target.dataset.s; if (a) run(a, e.target.value); });
+document.addEventListener('keydown', e => {
+  if (!D || e.target.tagName === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (/^[0-9.]$/.test(e.key)) run('k', e.key);
+  else if (e.key === 'Backspace') { e.preventDefault(); run('k', 'del'); }
+  else if (e.key === 'Enter' && (!e.target.dataset || !e.target.dataset.a || e.target.dataset.a === 'k')) { e.preventDefault(); run('go'); }
+});
+addEventListener('online', send);
+addEventListener('beforeunload', e => { if (Q.length) { e.preventDefault(); e.returnValue = ''; } });
+// ほかの端末やシートで入れた値を取り込む。入力の途中や、保存待ちがあるときはしない
+let seenAt = Date.now();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { seenAt = Date.now(); return; }
+  send();
+  if (D && !Q.length && !S.warn && S.neu && Date.now() - seenAt > 60000) load(D.ym);
+});
+load(null);
+})();
+</script>
+</body></html>

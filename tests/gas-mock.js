@@ -36,6 +36,7 @@ function makeSheet(name, grid, log) {
         return { protect: () => { const p = makeProtection('RANGE', log, name + '!' + r); protections.push(p); p._list = protections; return p; } };
       }
       const range = {
+        canEdit: () => !sh.readOnly,
         clearDataValidations() {}, setFontWeight() { return range; },
         insertCheckboxes: () => { sh.checkboxes = (sh.checkboxes || []).concat([[r, nr]]); },
         getValues: () => { const o = []; for (let i = 0; i < nr; i++) { const row = []; for (let j = 0; j < nc; j++) row.push(((grid[r - 1 + i] || [])[c - 1 + j]) ?? ''); o.push(row); } return o; },
