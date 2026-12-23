@@ -176,7 +176,7 @@
     <option value="all">毎月の記録で描く</option>
   </select></label>
   <label class="wide">メッセージ（1行目は見出しとして大きく印刷します）<textarea id="fMessage" maxlength="600"></textarea></label>
-  <label class="wide chk"><input id="fNoNum" type="checkbox" checked>クラス名の末尾の数字を印刷しない（オリーブ1 → オリーブ）。スプレッドシートのクラス名は変わりません</label>
+  <label class="wide chk"><input id="fNoNum" type="checkbox" checked>「成長のあゆみ」の表では、クラス名の末尾の数字を出さない（オリーブ1 → オリーブ）。スプレッドシートのクラス名は変わりません</label>
 </div>
 <div id="main" class="noprint"><div class="empty">読み込み中…</div></div>
 <div id="pages"></div>
@@ -390,12 +390,10 @@
   }
 
   // ---- 節目の表 ----
-  /** 自動で入ったクラス名を紙面用にする。設定に合わせて末尾の組の数字を外す（数字だけのクラス名はそのまま） */
+  /** 自動で入ったクラス名を「成長のあゆみ」の表用にする。設定に合わせて末尾の組の数字を外す（数字だけのクラス名はそのまま） */
   function autoClass(name) {
     return $('fNoNum').checked ? name.replace(/^(.*?[^\s\d０-９①-⑳])[\s_-]*(?:[\d０-９]+|[①-⑳])\s*組?$/, '$1') : name;
   }
-  /** 表面と裏面の見出しに出すクラス名。手入力があれば、入力どおりに出す */
-  const headClass = child => child.typedClass || autoClass(child.class || '');
   function milestoneTable(child) {
     const t = el('table', null, 'ms');
     const row = (cells, cls, tag) => { const tr = el('tr', null, cls); cells.forEach(c => tr.appendChild(c instanceof Node ? c : el(tag || 'td', c))); t.appendChild(tr); };
@@ -454,7 +452,7 @@
     who.appendChild(el('h1', f.title, 'title'));
     const name = el('div', child.name || '（氏名なし）', 'name');
     who.appendChild(name);
-    [headClass(child), child.birthday && dateText(child.birthday) + '生まれ'].forEach(t => { if (t) facts.appendChild(el('div', t)); });
+    [child.class, child.birthday && dateText(child.birthday) + '生まれ'].forEach(t => { if (t) facts.appendChild(el('div', t)); });
     who.appendChild(facts);
     const msg = el('div', null, 'message');
     // 長い行は、言葉の途中ではなく「、」「。」のあとで折り返す
@@ -477,7 +475,7 @@
     const s = newSheet('裏面'), inner = s.inner;
     const head = el('div', null, 'backhead');
     head.appendChild(el('span', child.name || '（氏名なし）'));
-    if (headClass(child)) head.appendChild(el('span', headClass(child)));
+    if (child.class) head.appendChild(el('span', child.class));
     inner.appendChild(head);
     const keys = ['h', 'w'].filter(k => child.points.some(p => p[k] !== null));
     const boxes = keys.map(k => {
@@ -733,7 +731,7 @@
     const head = el('summary', '節目の記録・クラス名を入力'), list = el('div');
     head.appendChild(F.state);
     F.box.appendChild(head);
-    F.box.appendChild(el('p', 'スプレッドシートに記録がない年月を足せます。一部だけでもかまいません。同じ年月の値が両方にあるときは、スプレッドシートの値を使います（薄い数字）。クラスは、入力すると薄い文字のクラス名の代わりに印刷します（その年度のすべての行に使います）。スプレッドシートのクラス名は変わりません。'));
+    F.box.appendChild(el('p', 'スプレッドシートに記録がない年月を足せます。一部だけでもかまいません。同じ年月の値が両方にあるときは、スプレッドシートの値を使います（薄い数字）。クラスは「成長のあゆみ」の表だけに使い、入力すると薄い文字のクラス名の代わりに出します（その年度のすべての行）。スプレッドシートのクラス名は変わりません。'));
     F.box.appendChild(list);
     const touch = () => {
       F.dirty = true; F.bad = false;

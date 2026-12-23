@@ -5,7 +5,7 @@
  * - 書き込むのは「卒園児_節目記録」だけ（印刷画面で手入力した節目の身長・体重・クラス名。初めて保存するときに作る）。入力シート・ログ・園児マスターには書き込まない。
  * - ログに無い年月は、手入力した節目で補う。同じ年月の値が両方にあるときは、ログ（入力シート）を使う。保護者画面には出ない。
  * - 公開関数（末尾 _ なし）はすべて冒頭で requireAdmin_() を通す。画面には token・parent_url・QRコードURL を送らない。
- * - 表面は写真・プロフィール・メッセージ、裏面は成長曲線と年度別の節目。写真は画面の中だけで扱い、サーバーには送らない。年度のクラス名は「所属_年度」から読む。手入力したクラス名があれば、印刷ではそちらを使う（所属_年度・園児マスターは変えない）。
+ * - 表面は写真・プロフィール・メッセージ、裏面は成長曲線と年度別の節目。写真は画面の中だけで扱い、サーバーには送らない。年度のクラス名は「所属_年度」から読む。手入力したクラス名があれば、裏面の表ではそちらを使う（所属_年度・園児マスターは変えない）。表面と裏面の見出しは、園児マスターのクラス名のまま。
  * - 数値は保護者画面と同じ「ログ_縦持ち」から読む。入力シートを直したあとは、先に「📋 管理 → 縦持ちログ更新」が必要。
  * - 発育曲線は保護者画面と同じ GROWTH_REF・lookupPercentile_・calcMonthAge_（main-code）を使う。
  * - 卒園処理の前でも印刷できるよう、「卒園」だけでなく在園児も選べる。
@@ -256,16 +256,6 @@ function gradTypedClass_(manual, fy, ym) {
   return r ? r.cls : '';
 }
 
-/**
- * 表面と裏面の見出しに出すクラス名の上書き。無ければ空文字（園児マスターのクラス名を使う）。
- * 園児マスターのクラス名は、在園児なら今年度、卒園児なら最後にいた年度のもの。その年度に手入力があるときだけ上書きする。
- */
-function gradTypedHeadClass_(row, records, manual, classByFy) {
-  const now = gradFyOf_(Utilities.formatDate(new Date(), getSS_().getSpreadsheetTimeZone(), 'yyyy-MM-dd').slice(0, 7));
-  const fys = [...classByFy.keys(), ...records.map(r => gradFyOf_(r.ym))].filter(fy => fy <= now);
-  return gradTypedClass_(manual, row.graduated && fys.length ? Math.max(...fys) : now);
-}
-
 function gradFyOf_(ym) { const [y, m] = ym.split('-').map(Number); return m >= 4 ? y : y - 1; }
 
 function buildGradPrintChild_(row, logRecords, typed, classByFy) {
@@ -288,7 +278,6 @@ function buildGradPrintChild_(row, logRecords, typed, classByFy) {
     child_id: row.cid,
     name: String(row.name).replace(/[\u200B-\u200F\uFEFF]/g, '').replace(/\s+/g, ' ').trim(),
     class: row.cls,
-    typedClass: gradTypedHeadClass_(row, records, manual, classByFy),
     birthday,
     gender: row.gender,
     points,
