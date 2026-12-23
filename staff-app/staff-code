@@ -74,16 +74,26 @@ const AGE_NODES = [
 
 /************ 画面 ************/
 function doGet() {
+  // 許可の画面では項目ごとにチェックを外せる。足りないまま開いた人には、許可し直すボタンを出す
+  const auth = ScriptApp.getAuthorizationInfo(ScriptApp.AuthMode.FULL);
+  if (auth.getAuthorizationStatus() === ScriptApp.AuthorizationStatus.REQUIRED) {
+    return messagePage_('<p>この画面を使うための許可が足りません。</p><p>下のボタンを押し、出てきた画面で<b>すべての項目にチェック</b>を入れて許可してください。終わったら、この画面を開き直してください。</p>' +
+      '<p><a href="' + escapeHtml_(auth.getAuthorizationUrl()) + '" target="_blank" style="display:inline-block;background:#2f5f8a;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none">許可の画面を開く</a></p>');
+  }
   try {
     requireStaff_();
     openTarget_();
   } catch (e) {
-    return HtmlService.createHtmlOutput('<div style="font:16px/1.7 sans-serif;padding:20px;white-space:pre-wrap">' + escapeHtml_(e.message) + '</div>')
-      .setTitle('身長・体重の入力').addMetaTag('viewport', 'width=device-width, initial-scale=1');
+    return messagePage_('<div style="white-space:pre-wrap">' + escapeHtml_(e.message) + '</div>');
   }
   return HtmlService.createHtmlOutputFromFile('staff-input')
     .setTitle('身長・体重の入力')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+function messagePage_(html) {
+  return HtmlService.createHtmlOutput('<div style="font:16px/1.7 sans-serif;padding:20px">' + html + '</div>')
+    .setTitle('身長・体重の入力').addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
 function escapeHtml_(s) {
@@ -112,6 +122,9 @@ function openTarget_() {
   try {
     return SpreadsheetApp.openById(m ? m[1] : raw);
   } catch (e) {
+    if (String(e.message).indexOf('googleapis.com/auth/') !== -1) {
+      throw new Error('スプレッドシートを使う許可がありません。画面を開き直し、許可の画面ですべての項目にチェックを入れてください。\n（' + e.message + '）');
+    }
     throw new Error('成長記録シートを開けませんでした。\n' + Session.getActiveUser().getEmail() +
       ' に、シートの編集権限があるか確かめてください。別の Google アカウントでログインしているときは、切り替えてください。\n（' + e.message + '）');
   }
@@ -125,6 +138,7 @@ function assertCanEdit_(sheet) {
 
 /** 最初の設定の確認用。Apps Script の画面から実行し、実行ログを見る */
 function checkStaffSetup() {
+  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL); // 足りない許可があれば、ここで止まって許可の画面が出る
   requireStaff_();
   const ss = openTarget_();
   const d = getStaffData(null);

@@ -42,12 +42,17 @@ function world(opt = {}) {
   const ctx = {
     Session: { getActiveUser: () => ({ getEmail: () => email }), getEffectiveUser: () => ({ getEmail: () => opt.effective || email }) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null }) },
-    SpreadsheetApp: { openById: id => { opened.push(id); if (opt.noAccess) throw new Error('権限がありません'); return ss; }, flush() { if (opt.onFlush) opt.onFlush(env); } },
+    SpreadsheetApp: { openById: id => { opened.push(id); if (opt.noAccess) throw new Error('権限がありません'); if (opt.partial) throw new Error('必要な権限: https://www.googleapis.com/auth/spreadsheets'); return ss; }, flush() { if (opt.onFlush) opt.onFlush(env); } },
     LockService: { getScriptLock: () => ({ tryLock: () => !opt.locked, releaseLock() {} }) },
     Utilities: { formatDate: (d, tz) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d) },
     HtmlService: {
       createHtmlOutput: h => ({ h, setTitle() { return this; }, addMetaTag() { return this; } }),
       createHtmlOutputFromFile: f => ({ f, setTitle() { return this; }, addMetaTag() { return this; } }),
+    },
+    ScriptApp: {
+      AuthMode: { FULL: 'FULL' }, AuthorizationStatus: { REQUIRED: 'REQUIRED', NOT_REQUIRED: 'NOT_REQUIRED' },
+      getAuthorizationInfo: () => ({ getAuthorizationStatus: () => (opt.partial ? 'REQUIRED' : 'NOT_REQUIRED'), getAuthorizationUrl: () => 'https://auth.example/?a=1&b="2' }),
+      requireAllScopes: () => { if (opt.partial) throw new Error('許可の画面へ'); },
     },
     console: { log() {} },
   };
@@ -136,6 +141,12 @@ const item = (o = {}) => Object.assign({ id: 'a', cid: '1', ym: NOW, k: 'h', v: 
     assert.match(e.doGet().h, re, '画面を出さずに理由を出す');
     assert.strictEqual(e.writes.length, 0);
   });
+  // 許可の画面でチェックを入れ忘れた人には、共有の問題とは言わず、許可し直す案内を出す
+  const p = world({ partial: true }), page = p.doGet().h;
+  assert(page.includes('すべての項目にチェック') && page.includes('href="https://auth.example/?a=1&#38;b=&#34;2"'));
+  assert.throws(() => p.checkStaffSetup(), /許可の画面へ/);
+  assert.throws(() => p.getStaffData(null), /使う許可がありません/);
+  world().checkStaffSetup();
   const e = world(); e.sheets[A].readOnly = true;
   assert.throws(() => e.getStaffData(null), /編集する権限がありません/);
   assert.strictEqual(world().doGet().f, 'staff-input');
