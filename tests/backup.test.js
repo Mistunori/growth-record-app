@@ -107,14 +107,17 @@ const at = s => new Date(s + '+09:00');
   assert.strictEqual(e.autoBackup_(at('2030-01-01T22:30:00')), false);
 }
 
-// ---- トリガー以外（保護者のWebアプリなど）から呼ばれても動かない ----
-{
+// ---- トリガー: 止まっているとき・古いトリガーでは動かない。何度呼ばれても1回だけで、何も返さない ----
+for (const withId of [true, false]) {
   const e = world();
-  e.runScheduledBackup({ triggerUid: '' });
+  e.runScheduledBackup({});
   e.startAutoBackup_(at('2020-01-15T09:00:00'));
-  for (const ev of [undefined, null, {}, { triggerUid: 'x' }]) e.runScheduledBackup(ev);
+  e.runScheduledBackup({ triggerUid: 'x' });
   assert.deepStrictEqual(e.names(), []);
-  e.runScheduledBackup({ triggerUid: e.triggers[0].id });
+  const ev = withId ? { triggerUid: e.triggers[0].id } : {};
+  assert.strictEqual(e.runScheduledBackup(ev), undefined);
+  e.runScheduledBackup(ev);
+  e.runScheduledBackup(undefined);
   assert.strictEqual(e.names().length, 1);
 }
 

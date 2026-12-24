@@ -81,13 +81,16 @@ function backupStatusText_(last) {
 
 /************ 自動バックアップ ************/
 /**
- * トリガーから毎日呼ばれる。トリガーから呼ぶため末尾 _ を付けられず、Webアプリからも呼べてしまうので、
- * 登録済みのトリガーの ID が付いているときだけ動く。
+ * トリガーから毎日呼ばれる。末尾 _ を付けられないためWebアプリからも呼べるが、
+ * 自動が動いているときに、まだ済んでいない月末の分を1回コピーするだけで、何も返さない。
+ * 別の管理者が残した古いトリガーは ID の違いで無視する（ID が付いてこない場合は通す。
+ * 時間のトリガーに triggerUid が付くことは公式の一覧に明記されていないため、必須にはしない）。
  */
 function runScheduledBackup(e) {
   const id = PropertiesService.getScriptProperties().getProperty(BACKUP_TRIGGER_PROP);
-  if (!id || !e || String(e.triggerUid) !== id) return;
-  withDocumentLock_(() => autoBackup_(new Date()));
+  if (!id) return;
+  if (e && e.triggerUid && String(e.triggerUid) !== id) return;
+  withDocumentLock_(() => { autoBackup_(new Date()); });
 }
 
 /** まだコピーしていない月末があればコピーし、古いものを片付ける。コピーしたら true */
