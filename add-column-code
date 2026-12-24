@@ -29,6 +29,7 @@ function onOpen() {
     .addItem('整合性チェック', 'runIntegrityCheck')
     .addItem('身長・体重チェック', 'runMeasureCheck')
     .addItem('身長・体重チェック（全期間）', 'runMeasureCheckAll')
+    .addItem('わんぱくランチに身長・体重を取り込む', 'openLunchExportDialog')
     .addItem('管理者チェック（自分の権限を確認）', 'checkAdminStatus')
     .addToUi();
 

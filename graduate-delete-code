@@ -188,6 +188,7 @@ function gradDeleteSpecs_() {
   add('measureReport', SHEET_MEASURE_REPORT, 'child_id');
   add('measureConfirmed', SHEET_MEASURE_CONFIRMED, 'child_id');
   add('milestone', SHEET_GRAD_MILESTONE, 'child_id');
+  add('lunch', SHEET_LUNCH_LINK, 'child_id');
   return specs;
 }
 
