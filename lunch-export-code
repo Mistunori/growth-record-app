@@ -12,7 +12,7 @@
 const SHEET_LUNCH_LINK = 'わんぱくランチ_対応表'; // 卒園児の記録を削除すると、その園児の行も消える
 const LUNCH_LINK_HEADERS = ['child_id', '園児ID', '更新日時'];
 const LUNCH_MONTHS = 12;                                 // 画面で選べる月数（今月から前）
-const LUNCH_MEASURE_DAY = 15;                            // 測定日。全クラス毎月15日で固定
+const LUNCH_MEASURE_DAY = 25;                            // 測定日の初期値（全クラス共通）。画面で変えられる
 const LUNCH_RANGE = { h: [40, 150], w: [1.5, 60] };      // この範囲の外は打ち間違いとみなして記入しない
 
 /************ 画面 ************/

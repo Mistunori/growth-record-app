@@ -7,7 +7,7 @@ const { makeXls, childrenXls, measureXls } = require('./xls-fixture');
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'lunch-export-dialog.html'), 'utf8');
 const lib = new Function(html.match(/<script>([\s\S]*?)<\/script>/)[1] +
-  '\nreturn { parseLunchXls, fillLunchXls, matchLunchChildren, planLunchFill, kanaTail };')();
+  '\nreturn { parseLunchXls, fillLunchXls, matchLunchChildren, planLunchFill, kanaTail, lastDay, unregisteredChildren };')();
 const plain = x => JSON.parse(JSON.stringify(x));
 
 const KIDS = [
@@ -98,6 +98,14 @@ const brief = ms => ms.map(m => [m.row.id, m.child_id, m.state, m.diff.join()]);
   assert.deepStrictEqual([p.partial, p.missing, p.odd, p.unlinked].map(l => l.map(r => r.id)), [['702'], ['703'], ['704'], ['705', '706']]);
 }
 
+// ---- わんぱくランチに未登録の園児と、記録がある月 ----
+{
+  const values = { '2026-12': { 10: [1, 1], 14: [70, 8], 15: [70, 8] }, '2026-11': { 14: [69, 8] } };
+  const r = lib.unregisteredChildren(CHILDREN, [{ lunch_id: '701', child_id: '10' }], values);
+  assert.deepStrictEqual(r.map(x => [x.child.child_id, x.months]), [['14', ['2026-11', '2026-12']]], '対応表にある子・記録が無い子・卒園児は出さない');
+  assert.deepStrictEqual(['2026-12', '2027-02', '2028-02', '2027-04'].map(lib.lastDay), [31, 28, 29, 30]);
+}
+
 // ---- サーバー側 ----
 const ym = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit' }).format(new Date()).slice(0, 7);
 const world = (opts = {}) => makeEnv({ email: opts.email === undefined ? 'owner@example.com' : opts.email, sheets: {
@@ -109,6 +117,7 @@ const world = (opts = {}) => makeEnv({ email: opts.email === undefined ? 'owner@
 {
   const e = world();
   const d = plain(e.getLunchExportData());
+  assert.strictEqual(d.day, 25);
   assert.deepStrictEqual(d.months, [ym, '2020-01'], '先の月は出さない');
   assert.deepStrictEqual(d.values, { [ym]: { 10: [101.7, 15.8] }, '2020-01': { 10: [80, 10] } });
   assert.deepStrictEqual(d.children.map(c => [c.child_id, c.gender, c.graduated]), [['10', '女', false], ['11', '男', false], ['12', '', true]]);

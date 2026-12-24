@@ -279,6 +279,17 @@
     return rows.map(r => result.get(r.id));
   }
 
+  /** 月の最後の日 */
+  const lastDay = ym => new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5)), 0)).getUTCDate();
+
+  /** わんぱくランチに未登録（対応表に無い）で、記録がある在園児。[{ child, months }]（months は古い順） */
+  function unregisteredChildren(children, links, values) {
+    const linked = new Set(links.map(x => x.child_id));
+    return children.filter(c => !c.graduated && !linked.has(c.child_id))
+      .map(c => ({ child: c, months: Object.keys(values).filter(ym => values[ym][c.child_id]).sort() }))
+      .filter(x => x.months.length);
+  }
+
   /** 記入する内容と、記入できない園児を分ける。assign: 園児ID → child_id */
   function planLunchFill(rows, assign, values, ym, day, range) {
     const out = { fills: [], unlinked: [], missing: [], partial: [], odd: [] };
@@ -299,7 +310,9 @@
   // ==== 画面 ====
   // サーバーから届くのは child_id / 氏名 / クラス / 生年月日 / 性別 / 身長 / 体重だけ。画面に出す文字はすべて textContent で入れる。
   const FIELD = { birthday: '生年月日', gender: '性別', cls: 'クラス', name: '名前' };
-  let data = null, measure = null, fileName = '', rows = [], matches = [], assign = new Map(), month = '';
+  let data = null, measure = null, fileName = '', rows = [], matches = [], assign = new Map(), month = '', day = 0;
+  let added = [];   // この画面で新しく結び付けた child_id（初回の一括登録は除く）
+  let who = 'all';  // 記入する園児: all / added / child_id
 
   const $ = id => document.getElementById(id);
   function el(tag, text, cls) {
@@ -428,7 +441,14 @@
       b.textContent = '保存中…';
       showError();
       google.script.run
-        .withSuccessHandler(links => { data.links = links; hint(); startMatch(); })
+        .withSuccessHandler(links => {
+          const before = new Set(data.links.map(x => x.child_id));
+          if (before.size) added = added.concat(links.map(x => x.child_id).filter(c => !before.has(c)));
+          added = added.filter((c, i) => added.indexOf(c) === i && links.some(x => x.child_id === c));
+          data.links = links;
+          hint();
+          startMatch();
+        })
         .withFailureHandler(e => { showError(e); renderLinkFoot(); })
         .saveLunchLinks(n.map(r => ({ lunch_id: r.id, child_id: assign.get(r.id) })));
     });
@@ -443,6 +463,12 @@
     d.appendChild(el('div', list.join('、')));
     box.appendChild(d);
   }
+  function monthList(box, title, list) {
+    box.appendChild(el('p', title, 'warnings'));
+    const ul = el('ul');
+    list.forEach(x => ul.appendChild(el('li', childText(x.child) + '　記録がある月: ' + x.months.map(ymText).join('、'))));
+    box.appendChild(ul);
+  }
   function renderOut() {
     const box = $('outBox');
     box.textContent = '';
@@ -456,19 +482,43 @@
     s.value = month;
     s.addEventListener('change', () => { month = s.value; renderOut(); });
     p.appendChild(s);
-    p.appendChild(el('span', '　測定日は ' + Number(month.slice(5)) + '月' + data.day + '日 で入ります', 'sub'));
+    p.appendChild(document.createTextNode('　測定日 '));
+    const ds = el('select');
+    for (let i = 1; i <= lastDay(month); i++) { const o = el('option', i + '日'); o.value = i; ds.appendChild(o); }
+    if (day > lastDay(month)) day = lastDay(month);
+    ds.value = day;
+    ds.addEventListener('change', () => { day = Number(ds.value); renderOut(); });
+    p.appendChild(ds);
     box.appendChild(p);
-    const plan = planLunchFill(measure.rows, assign, data.values, month, data.day, data.range);
+    const inFile = new Set(measure.rows.map(r => assign.get(r.id)).filter(Boolean));
+    const fresh = added.filter(c => inFile.has(c));
+    if (who === 'added' ? !fresh.length : who !== 'all' && !inFile.has(who)) who = 'all';
+    const wp = el('p', '記入する園児 '), ws = el('select');
+    const addWho = (v, t) => { const o = el('option', t); o.value = v; ws.appendChild(o); };
+    addWho('all', '全員');
+    if (fresh.length) addWho('added', '今回新しく結び付けた ' + fresh.length + ' 名だけ');
+    measure.rows.filter(r => assign.get(r.id)).forEach(r => addWho(assign.get(r.id), childText(childOf(assign.get(r.id))) + 'だけ'));
+    ws.value = who;
+    ws.addEventListener('change', () => { who = ws.value; renderOut(); });
+    wp.appendChild(ws);
+    box.appendChild(wp);
+    const monthsOf = c => data.months.filter(ym => data.values[ym][c]).reverse();
+    const late = fresh.map(c => ({ child: childOf(c), months: monthsOf(c) })).filter(x => x.months.some(ym => ym !== month));
+    if (late.length) monthList(box, '新しく結び付けた園児には、ほかの月の記録もあります。月を選び直し、「今回新しく結び付けた園児だけ」で保存すると、その分も取り込めます。', late);
+    const targets = who === 'all' ? measure.rows : measure.rows.filter(r => (who === 'added' ? fresh.indexOf(assign.get(r.id)) !== -1 : assign.get(r.id) === who));
+    const plan = planLunchFill(targets, assign, data.values, month, day, data.range);
     box.appendChild(el('p', plan.fills.length + ' 名分を記入します。', 'ok'));
     const rowText = r => r.name + '（' + r.cls + '）';
     names(box, 'この月の記録がまだ無い園児', plan.missing.map(rowText), 'warnings');
     names(box, '身長か体重の片方しか無い園児（記入しません）', plan.partial.map(rowText), 'warnings');
     names(box, '値が大きすぎるか小さすぎる園児（記入しません）', plan.odd.map(rowText), 'warnings');
     names(box, '成長記録と結び付いていない園児（記入しません）', plan.unlinked.map(rowText), 'warnings');
-    const linked = new Set(measure.rows.map(r => assign.get(r.id)));
+    const waiting = unregisteredChildren(data.children, data.links, data.values);
+    if (waiting.length) monthList(box, 'わんぱくランチに未登録の園児 ' + waiting.length + ' 名。登録したあとに「身長体重リスト」を出力し直すと、下の月の分をあとから取り込めます。', waiting);
     const classes = new Set(measure.classes.map(kana));
-    names(box, 'わんぱくランチのExcelにいない園児', data.children
-      .filter(c => !c.graduated && !linked.has(c.child_id) && classes.has(kana(c.class)) && data.values[month][c.child_id]).map(childText), 'warnings');
+    const linked = new Set(data.links.map(x => x.child_id));
+    names(box, '対応表にあるのに、このExcelにいない園児', data.children
+      .filter(c => !c.graduated && linked.has(c.child_id) && !inFile.has(c.child_id) && classes.has(kana(c.class)) && data.values[month][c.child_id]).map(childText), 'warnings');
     const done = el('p');
     const b = button('記入したExcelを保存する', 'primary', () => {
       showError();
@@ -476,7 +526,7 @@
         const out = fillLunchXls(measure, plan.fills);
         const a = el('a');
         a.href = URL.createObjectURL(new Blob([out], { type: 'application/vnd.ms-excel' }));
-        a.download = fileName.replace(/\.xls$/i, '') + '_' + Number(month.slice(5)) + '月記入済み.xls';
+        a.download = fileName.replace(/\.xls$/i, '') + '_' + Number(month.slice(5)) + '月' + day + '日' + (who === 'all' ? '' : '_' + plan.fills.length + '名だけ') + '_記入済み.xls';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -497,6 +547,7 @@
   google.script.run
     .withSuccessHandler(res => {
       data = res;
+      day = data.day;
       // 今月の記録がまだ無ければ、記録のある最後の月を選んでおく
       month = data.months.find(ym => Object.keys(data.values[ym]).length) || data.months[0] || '';
       $('file').disabled = false;
