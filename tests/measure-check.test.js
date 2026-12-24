@@ -41,14 +41,15 @@ assert.deepStrictEqual(codes({ '2025-04': [94.3, 13.8], '2025-05': [94.9, 14], '
   assert.deepStrictEqual(codes({ '2025-04': [0, 13.8] }), ['2025-04/h/range']);
 }
 
-// ---- 身長の減少は 1.0cm 以上 ----
-assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [93.4, 14] }), []);
-assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [93.3, 14] }), ['2025-05/h/drop']);
+// ---- 身長の減少は 0.5cm 以上 ----
+assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [93.9, 14] }), []);
+assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [93.8, 14] }), ['2025-05/h/drop']);
 
-// ---- 急な変化: 満1歳以上の1か月は ちょうど +2.0cm / ±2.0kg から ----
-assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [96.2, 15.9] }), []);
-assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [96.3, 16] }), ['2025-05/h/rise', '2025-05/w/rise']);
-assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [94.3, 12] }), ['2025-05/w/drop']);
+// ---- 急な変化: 満1歳以上の1か月は ちょうど +1.5cm / ±1.5kg から ----
+assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [95.7, 15.4] }), []);
+assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [94.3, 12.6] }), []);
+assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [95.8, 15.5] }), ['2025-05/h/rise', '2025-05/w/rise']);
+assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [94.3, 12.5] }), ['2025-05/w/drop']);
 {
   // 間隔があいたら標準の伸びを足す（6か月で約+3cmは普通）。比べる相手は最後に入力された月
   assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-06': ['', ''], '2025-10': [98.3, 15] }), []);
@@ -57,10 +58,10 @@ assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [94.3, 12] }), 
   const baby = { birthday: '2025-01-10' };
   assert.deepStrictEqual(codes({ '2025-04': [59.2, 5.8], '2025-05': [63.2, 6.6] }, baby), []);
   assert.deepStrictEqual(codes({ '2025-04': [59.2, 5.8], '2025-05': [65.2, 6.6] }, baby), ['2025-05/h/rise']);
-  assert.strictEqual(base.measureRiseLimit_('h', '2025-04', '2025-05', { birthday: '2024-04-10', gender: 'male' }), 2, '満1歳ちょうどから 2.0');
+  assert.strictEqual(base.measureRiseLimit_('h', '2025-04', '2025-05', { birthday: '2024-04-10', gender: 'male' }), 1.5, '満1歳ちょうどから 1.5');
   // 生年月日・性別が無くても判定できる
-  assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [96.3, 14] }, { birthday: null, gender: null }), ['2025-05/h/rise']);
-  assert.strictEqual(base.measureRiseLimit_('h', '2025-04', '2025-07', {}), 3.2);
+  assert.deepStrictEqual(codes({ '2025-04': [94.3, 14], '2025-05': [95.8, 14] }, { birthday: null, gender: null }), ['2025-05/h/rise']);
+  assert.strictEqual(base.measureRiseLimit_('h', '2025-04', '2025-07', {}), 2.7);
 }
 
 // ---- 標準から大きく外れる: 続けて外れているときは最初の1回だけ ----
