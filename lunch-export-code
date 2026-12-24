@@ -1,0 +1,117 @@
+/**
+ * lunch-export-code.gs
+ * 給食ソフト「わんぱくランチ5」の外部ツールが出力した「身長体重リスト」（Excel .xls）に、成長記録の身長・体重を記入して返す画面
+ *
+ * - 一度結び付けた園児は「わんぱくランチ_対応表」に child_id と園児ID の組で残し、次からは確認しない（氏名は残さない）。
+ *   child_id が空の行は、画面で「成長記録にいない」を選んだ園児。
+ * - 園児IDはわんぱくランチが登録時に付ける番号で、child_id とも出席番号とも別のもの。IDが無いと取り込まれないので、外部ツールが出力したExcelを使う。
+ * - 書き込むのは「わんぱくランチ_対応表」だけ。入力シート・ログ・園児マスターには書き込まない。
+ * - Excel は画面（ブラウザ）の中だけで読み書きし、サーバーには送らない。サーバーに送るのは child_id と園児ID の組だけ。
+ * - 身長・体重は入力シートから読む（縦持ちログの更新を待たなくてよい）。
+ * - 公開関数（末尾 _ なし）はすべて冒頭で requireAdmin_() を通す。画面には token・parent_url・QRコードURL を送らない。
+ */
+
+const SHEET_LUNCH_LINK = 'わんぱくランチ_対応表'; // 園児マスターにいない園児の行は、次に保存するときに消える
+const LUNCH_LINK_HEADERS = ['child_id', '園児ID', '更新日時'];
+const LUNCH_MONTHS = 12;                                 // 画面で選べる月数（今月から前）
+const LUNCH_MEASURE_DAY = 25;                            // 測定日の初期値（全クラス共通）。画面で変えられる
+const LUNCH_RANGE = { h: [40, 150], w: [1.5, 60] };      // この範囲の外は打ち間違いとみなして記入しない
+
+/************ 画面 ************/
+function openLunchExportDialog() {
+  requireAdmin_();
+  const html = HtmlService.createTemplateFromFile('lunch-export-dialog').evaluate().setWidth(760).setHeight(640);
+  SpreadsheetApp.getUi().showModalDialog(html, 'わんぱくランチに身長・体重を取り込む');
+}
+
+/** 園児の一覧・対応表・月ごとの身長と体重 */
+function getLunchExportData() {
+  requireAdmin_();
+  const thisMonth = Utilities.formatDate(new Date(), getSS_().getSpreadsheetTimeZone(), 'yyyy-MM-dd').slice(0, 7);
+  const scan = scanInputSheets_(getInputSheets_());
+  if (scan.errors.length) throw new Error('入力シートに重複があります。直してから開き直してください。\n' + formatErrorList_(scan.errors));
+  const allYm = new Set();
+  scan.rows.forEach(r => r.months.forEach(m => { if (m.ym <= thisMonth) allYm.add(m.ym); }));
+  const months = [...allYm].sort().reverse().slice(0, LUNCH_MONTHS);
+  const values = {}; // ym → child_id → [身長, 体重]（未入力は null）
+  months.forEach(ym => { values[ym] = {}; });
+  const num = v => { const n = toNumberOrNull_(v); return n !== null && n > 0 ? n : null; };
+  scan.rows.forEach(r => r.months.forEach(m => {
+    if (!values[m.ym]) return;
+    const h = num(r.values[m.hCol]), w = num(r.values[m.wCol]);
+    if (h !== null || w !== null) values[m.ym][r.cid] = [h, w];
+  }));
+  const rows = uniqueMasterRows_();
+  const known = new Set(rows.map(r => r.cid));
+  return {
+    day: LUNCH_MEASURE_DAY,
+    range: LUNCH_RANGE,
+    thisMonth, months, values,
+    children: rows.map(r => Object.assign(childInfo_(r), { gender: r.gender === 'male' ? '男' : r.gender === 'female' ? '女' : '', graduated: r.graduated })),
+    links: readLunchLinks_(known),
+  };
+}
+
+/************ 対応表 ************/
+/** 対応表を [{ child_id, lunch_id }] で読む。園児マスター（known）にいない園児の行は除く。child_id が空の行は残す */
+function readLunchLinks_(known) {
+  return lunchLinkRows_().filter(r => !r[0] || known.has(r[0])).map(r => ({ child_id: r[0], lunch_id: r[1] }));
+}
+
+/**
+ * 渡された園児IDの組だけを置き換えて、対応表を返す。pairs: [{ lunch_id, child_id }]（child_id が空なら、成長記録にいない園児として覚える）
+ * 1人の園児に園児IDは1つ。別の園児IDに付け替えたときは、前の組を外す。
+ */
+function saveLunchLinks(pairs) {
+  requireAdmin_();
+  if (!Array.isArray(pairs) || !pairs.length) throw new Error('保存する内容がありません。');
+  return withDocumentLock_(() => {
+    const known = new Set(uniqueMasterRows_().map(r => r.cid));
+    const byLunch = new Map(), usedChild = new Set();
+    pairs.forEach(p => {
+      const lunch = String((p && p.lunch_id) || '').trim();
+      if (!/^[1-9]\d{0,8}$/.test(lunch)) throw new Error('園児IDが正しくありません。Excelを選び直してください。');
+      if (byLunch.has(lunch)) throw new Error(`園児ID ${lunch} が2つあります。`);
+      const cid = isBlankValue_(p.child_id) ? '' : normalizeId_(p.child_id);
+      if (cid && !known.has(cid)) throw new Error(`園児マスターに child_id ${cid} がありません。画面を開き直してください。`);
+      if (cid && usedChild.has(cid)) throw new Error(`child_id ${cid} が2人に選ばれています。`);
+      if (cid) usedChild.add(cid);
+      byLunch.set(lunch, cid);
+    });
+    const at = Utilities.formatDate(new Date(), getSS_().getSpreadsheetTimeZone(), 'yyyy-MM-dd HH:mm');
+    const old = lunchLinkRows_();
+    const keep = old.filter(r => !byLunch.has(r[1]) && !usedChild.has(r[0]) && (!r[0] || known.has(r[0])));
+    const before = new Map(old.map(r => [r[1], r]));
+    byLunch.forEach((cid, lunch) => {
+      const b = before.get(lunch);
+      keep.push(b && b[0] === cid ? b : [cid, lunch, at]);
+    });
+    keep.sort((a, b) => Number(a[1]) - Number(b[1]));
+    writeLunchLinks_(keep);
+    return readLunchLinks_(known);
+  });
+}
+
+/** 対応表の行を [child_id, 園児ID, 更新日時] で読む（番号は正規化する） */
+function lunchLinkRows_() {
+  const sh = getSS_().getSheetByName(SHEET_LUNCH_LINK);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, LUNCH_LINK_HEADERS.length).getValues()
+    .filter(r => !isBlankValue_(r[1]))
+    .map(r => [isBlankValue_(r[0]) ? '' : normalizeId_(r[0]), normalizeId_(r[1]), r[2]]);
+}
+
+function writeLunchLinks_(rows) {
+  const ss = getSS_();
+  let sh = ss.getSheetByName(SHEET_LUNCH_LINK);
+  if (!sh) sh = ss.insertSheet(SHEET_LUNCH_LINK);
+  const width = LUNCH_LINK_HEADERS.length;
+  const last = sh.getLastRow();
+  if (last < 1) sh.setFrozenRows(1);
+  const lack = rows.length + 1 - sh.getMaxRows();
+  if (lack > 0) sh.insertRowsAfter(sh.getMaxRows(), lack);
+  // 先に上書きし、余った行だけあとで空にする（途中で失敗しても対応表が空にならない）
+  sh.getRange(1, 1, rows.length + 1, width).setValues([LUNCH_LINK_HEADERS, ...rows]);
+  if (last > rows.length + 1) sh.getRange(rows.length + 2, 1, last - rows.length - 1, width).clearContent();
+  SpreadsheetApp.flush();
+}
