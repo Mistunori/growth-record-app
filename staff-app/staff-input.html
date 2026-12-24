@@ -231,6 +231,9 @@ function fitView() {
 }
 const label = (g, q, s) => g + (q === '*' ? '' : q === '' ? '（組なし）' : q + '組') + (s === 'm' ? 'の男の子' : s === 'f' ? 'の女の子' : '');
 const val = (c, k) => c.cur[k].v;
+/** シートに、数字として読めない文字が入っている（消している途中の値は含めない） */
+const unread = (c, k) => val(c, k) == null && c.cur[k].text !== '' && !Q.some(x => x.cid === c.cid && x.k === k && x.ym === D.ym && x.v === null);
+const saved = (c, k) => val(c, k) != null || unread(c, k);
 const need = c => !c.noCol && !off[c.cid] && S.mode.split('').some(k => val(c, k) == null);
 const full = c => val(c, 'h') != null && val(c, 'w') != null;
 /** いまの表示が終わったら、次に開く組 */
@@ -246,7 +249,7 @@ function jump(g, q, s) { S.grade = g; S.group = q; S.sex = s; fitView(); store.s
 function open(cid, f) { const c = kid(cid); S.sel = cid; S.f = f || S.mode.split('').find(k => val(c, k) == null) || S.mode[0]; ready(); }
 function ready() { const x = S.sel && val(kid(S.sel), S.f); S.buf = x == null ? '' : fmt(x); S.neu = 1; S.warn = null; }
 function next() { const l = kids(), i = l.findIndex(c => c.cid === S.sel), n = l.slice(i + 1).concat(l.slice(0, i + 1)).find(need); if (n) open(n.cid); else { S.sel = null; S.warn = null; } }
-const snap = c => ({ cid: c.cid, off: off[c.cid], h: val(c, 'h'), w: val(c, 'w'), odd: ['h', 'w'].some(k => val(c, k) == null && c.cur[k].text !== ''), ok: Object.assign({}, okd[c.cid]) });
+const snap = c => ({ cid: c.cid, off: off[c.cid], h: val(c, 'h'), w: val(c, 'w'), odd: ['h', 'w'].some(k => unread(c, k)), ok: Object.assign({}, okd[c.cid]) });
 const okd = {}; // その場で確かめた値
 function setOff(cid, v) { if (v) off[cid] = 1; else delete off[cid]; store.set('off:' + D.key + ':' + D.ym, off); }
 function commit(v, ok) {
@@ -261,6 +264,7 @@ function commit(v, ok) {
 function go() {
   const c = S.sel && kid(S.sel);
   if (!c || S.warn || c.noCol) return;
+  if (!S.buf && saved(c, S.f)) return act.erase();
   const v = parse(S.buf, S.f);
   if (v == null || v <= 0) return;
   if (okd[c.cid] && okd[c.cid][S.f] === v) return commit(v, 1);
@@ -289,6 +293,15 @@ const act = {
   f(x) { S.f = x; ready(); }, k: press, go,
   off() { const c = kid(S.sel); S.last = Object.assign(snap(c), { closed: 1 }); if (off[c.cid]) { setOff(c.cid, 0); S.msg = ''; ready(); } else { setOff(c.cid, 1); S.msg = c.name + 'さんをお休みにしました'; next(); } },
   redo() { S.warn = null; S.buf = ''; S.neu = 1; }, fix() { commit(S.warn.fix); }, ok() { commit(S.warn.v, 1); },
+  erase() { S.warn = { del: 1 }; },
+  keep() { ready(); },
+  erased() {
+    const c = kid(S.sel), k = S.f;
+    S.last = Object.assign(snap(c), { closed: 1 });
+    put(c.cid, k, null);
+    if (okd[c.cid]) delete okd[c.cid][k];
+    S.msg = c.name + 'さんの' + L[k] + 'を消しました'; ready();
+  },
   undo() {
     const l = S.last, c = kid(l.cid); S.last = null; S.msg = '';
     ['h', 'w'].forEach(k => { if (val(c, k) !== l[k]) put(c.cid, k, l[k]); });
@@ -309,7 +322,7 @@ const day = b => (b ? b.split('-').map(Number).join('/') : '生年月日なし')
 const status = c => {
   if (c.noCol) return '列がありません';
   if (off[c.cid]) return 'お休み';
-  const odd = ['h', 'w'].find(k => val(c, k) == null && c.cur[k].text !== '');
+  const odd = ['h', 'w'].find(k => unread(c, k));
   if (odd) return '<span class="todo">' + L[odd] + 'が読めない値</span>';
   const h = val(c, 'h'), w = val(c, 'w'), o = okd[c.cid];
   if (h != null && w != null) return (o && (o.h === h || o.w === w) ? '確認済み ' : '') + fmt(h) + ' / ' + fmt(w);
@@ -329,15 +342,16 @@ function entry() {
     if (l.every(c => c.noCol)) return `<div class="done"><h2>${Number(D.ym.slice(5))}月の列がありません</h2><p>入力シートに列を足すと、入力できるようになります。</p><button class="ghost back" data-a="back">一覧に戻る</button></div>`;
     return `<div class="done"><h2>${esc(label(S.grade, S.group, S.sex))}は${S.mode === 'hw' ? '測定' : L[S.mode]}が終わりました</h2><p>${o.length ? 'お休み: ' + o.map(c => esc(c.name) + 'さん').join('、') + '。登園した日に、一覧から名前を押して入力できます。' : '全員の値が入っています。'}</p>${n ? `<button class="go" data-a="on">${esc(label(n[0], n[1], n[2]))}へ進む</button>` : ''}<p class="tip">保護者の画面には、管理者が「縦持ちログ更新」をしたあとに出ます。</p><button class="ghost back" data-a="back">一覧を見る</button></div>`;
   }
-  const c = kid(S.sel), k = S.f, W = S.warn, a = ageAt(c, D.ym), v = parse(S.buf, k), p = prevOf(c, k), odd = val(c, k) == null && c.cur[k].text !== '';
+  const c = kid(S.sel), k = S.f, W = S.warn, a = ageAt(c, D.ym), v = parse(S.buf, k), p = prevOf(c, k), odd = unread(c, k);
   const info = [label(c.grade, c.group || '*'), c.gender === 'male' ? '男' : c.gender === 'female' ? '女' : '', c.birthday ? day(c.birthday) + '生まれ（' + Math.floor(a / 12) + '歳' + a % 12 + 'か月）' : '生年月日なし'].filter(Boolean).join('・');
   return `<div class="who"><button class="ghost back" data-a="back">一覧</button><div style="flex:1"><h2>${esc(c.name)}</h2><p>${esc(info)}</p></div><button class="ghost" data-a="off">${off[c.cid] ? 'お休みを取り消す' : 'お休み'}</button></div>
 <div class="boxes${S.mode === 'hw' ? '' : ' one'}">${S.mode.split('').map(x => box(c, x)).join('')}</div>` +
   (c.noCol ? `<div class="warn"><h3>入力できません</h3><p>この園児の入力シートに、${Number(D.ym.slice(5))}月の列がありません。</p></div>`
+  : W && W.del ? `<div class="warn" role="alert"><h3>${L[k]}を消しますか？</h3><p>${esc(c.name)}さんの${Number(D.ym.slice(5))}月の${L[k]}（${odd ? esc(c.cur[k].text) : fmt(val(c, k)) + U[k]}）を消します。入力シートの欄も空になります。</p><button class="go" data-a="erased">消す</button><button class="plain" data-a="keep">消さずに戻る</button></div>`
   : W ? `<div class="warn" role="alert"><h3>${L[k]}を確かめてください</h3><ul>${W.out.map(t => '<li>' + esc(t) + '</li>').join('')}</ul><div class="cmp">${p ? `<div>前回（${prevLabel(p)}）<b>${fmt(p[1])}${U[k]}</b></div>` : ''}<div>今回<b>${fmt(W.v)}${U[k]}</b></div></div>
 ${W.fix != null ? `<button class="go" data-a="fix">${fmt(W.fix)}${U[k]} に直す</button><button class="plain" data-a="redo">入れなおす</button>` : '<button class="go" data-a="redo">入れなおす</button>'}<button class="plain" data-a="ok">測りなおしても同じなので、この値で保存</button></div>`
   : `${odd ? `<p class="tip">入力シートに「${esc(c.cur[k].text)}」と入っていて、数字として読めません。入れなおしてください。</p>` : ''}<div class="keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9, '.', 0].map(n => `<button data-a="k" data-x="${n}"${n === '.' ? ' aria-label="小数点"' : ''}>${n}</button>`).join('')}<button class="d" data-a="k" data-x="del">消す</button></div>
-<button class="go" data-a="go"${v == null || v <= 0 ? ' disabled' : ''}>${S.mode === 'hw' && k === 'h' ? '次は体重' : '保存して次の子へ'}</button>`);
+${!S.buf && saved(c, k) ? '<button class="go" data-a="go">この値を消す</button>' : `<button class="go" data-a="go"${v == null || v <= 0 ? ' disabled' : ''}>${S.mode === 'hw' && k === 'h' ? '次は体重' : '保存して次の子へ'}</button>${saved(c, k) ? '<button class="ghost" data-a="erase">この値を消す</button>' : ''}`}`);
 }
 const sel = (a, t, o, now, cls) => `<label class="${cls || ''}">${t}<select id="${a}-s" data-s="${a}">${o.map(([v, n]) => `<option value="${esc(v)}"${v === now ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label>`;
 function net() {
