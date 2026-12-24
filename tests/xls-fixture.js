@@ -12,7 +12,8 @@ function makeXls(sheets, opts = {}) {
   const sst = s => { if (!index.has(s)) { index.set(s, strings.length); strings.push(s); } return index.get(s); };
   const bof = t => rec(0x809, Buffer.concat([u16(0x600, t, 0, 0), u32(0, 0)]));
   const bodies = sheets.map(sh => {
-    const out = [bof(0x10)];
+    const out = [bof(0x10), rec(0x55, u16(8)), rec(0x200, Buffer.concat([u32(0, sh.rows.length), u16(0, 13, 0)]))];
+    sh.rows.forEach((row, r) => out.push(rec(0x208, u16(r, 0, row.length, 270, 0, 0, 0x100, 15))));
     sh.rows.forEach((row, r) => {
       for (let c = 0; c < row.length; c++) {
         const v = row[c];
