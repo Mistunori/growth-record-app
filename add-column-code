@@ -52,6 +52,11 @@ function onOpen() {
     .addItem('スナップショットと比較', 'compareSiblingSnapshot')
     .addItem('family_id の兄弟チェック（旧リンクと比較）', 'verifyFamilyIdSiblings')
     .addToUi();
+
+  ui.createMenu('💾 バックアップ')
+    .addItem('今すぐバックアップ', 'runBackupNow')
+    .addItem('月末の自動バックアップ（開始・停止）', 'openAutoBackupSetting')
+    .addToUi();
 }
 
 /************ 年度更新管理 ************/

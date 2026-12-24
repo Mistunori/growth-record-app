@@ -4,7 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const ROOT = path.join(__dirname, '..');
-const FILES = ['main-code', 'add-column-code', 'family-code', 'enroll-code', 'graduate-delete-code', 'measure-check-code', 'class-change-code', 'graduate-print-code', 'lunch-export-code'];
+const FILES = ['main-code', 'add-column-code', 'family-code', 'enroll-code', 'graduate-delete-code', 'measure-check-code', 'class-change-code', 'graduate-print-code', 'lunch-export-code', 'backup-code'];
 const SRC = FILES.map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
 
 function makeSheet(name, grid, log) {
@@ -75,7 +75,7 @@ function makeProtection(type, log, target) {
   return p;
 }
 
-function makeEnv({ email = 'owner@example.com', props = {}, sheets = {} } = {}) {
+function makeEnv({ email = 'owner@example.com', props = {}, sheets = {}, extra = {} } = {}) {
   const alerts = [], writes = [], dialogs = [];
   const sheetMap = {};
   const order = [];
@@ -109,6 +109,7 @@ function makeEnv({ email = 'owner@example.com', props = {}, sheets = {} } = {}) 
     ScriptApp: { getService: () => ({ getUrl: () => '' }) },
     console,
   };
+  Object.assign(ctx, extra); // テストごとの差し替え
   const names = [...SRC.matchAll(/^function ([A-Za-z0-9_]+)\s*\(/gm)].map(m => m[1]);
   const api = new Function(...Object.keys(ctx), SRC + '\nreturn {' + names.join(',') + '};')(...Object.values(ctx));
   return Object.assign(api, { alerts, writes, dialogs, sheets: sheetMap, props, addSheet: add });

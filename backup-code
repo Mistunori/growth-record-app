@@ -1,0 +1,202 @@
+/**
+ * backup-code.gs
+ * スプレッドシートの丸ごとコピー（毎月末の自動バックアップ + 好きなときの手動バックアップ）
+ *
+ * - コピー先は、始めた人のマイドライブに作る専用フォルダ。新しいフォルダなので、誰にも共有されていない。
+ * - 自動の分は新しい 12 個を残し、古いものはゴミ箱へ入れる。3月分（年度末）と手動の分は消さない。
+ *   消す対象は、専用フォルダの中で、名前が自動の分の形をしているファイルだけ（名前を変えたコピーは消えない）。
+ * - トリガーは毎日 22 時台に動き、月末の日だけコピーする。「31日」の指定では 30 日までの月に動かないため。
+ *   月末に失敗したときは、翌日以降の同じ時間にやり直す。
+ * - コピーに含まれないもの: スクリプトプロパティ、トリガー、Webアプリのデプロイ（保護者用URL）。
+ */
+
+/************ 設定 ************/
+const BACKUP_KEEP = 12;                                  // 自動の分を残す数（3月分は数に入れない）
+const BACKUP_FOREVER_MONTH = '03';                       // ずっと残す月
+const BACKUP_HOUR = 22;                                  // 22:00〜23:00 のどこかで動く
+const BACKUP_TZ = 'Asia/Tokyo';
+const BACKUP_FOLDER_PROP = 'BACKUP_FOLDER_ID';
+const BACKUP_TRIGGER_PROP = 'BACKUP_TRIGGER_ID';         // 有効なトリガー。空なら自動は止まっている
+const BACKUP_LAST_MONTH_PROP = 'BACKUP_LAST_MONTH';      // 自動コピーが済んだ月（YYYY-MM）
+const BACKUP_AUTO_NAME_RE = /^【自動】(\d{4}-\d{2})月末_/;
+const BACKUP_ANY_NAME_RE = /^【(自動|手動)】/;
+
+/************ メニュー ************/
+function runBackupNow() {
+  requireAdmin_();
+  assertBackupSource_();
+  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL); // 許可が足りなければ、ここで許可の画面が出る
+  const r = withDocumentLock_(() => {
+    const folder = getBackupFolder_(false);
+    const name = '【手動】' + getSS_().getName() + '_' + Utilities.formatDate(new Date(), BACKUP_TZ, 'yyyy-MM-dd HH時mm分');
+    copySpreadsheet_(name, folder);
+    return { name, folder: folder.getName(), url: folder.getUrl() };
+  });
+  const ui = SpreadsheetApp.getUi();
+  ui.alert('バックアップしました',
+    'マイドライブの「' + r.folder + '」に保存しました。\n' + r.name + '\n\n' + r.url +
+    '\n\n手動の分は自動では消えません。要らなくなったらフォルダから削除してください。', ui.ButtonSet.OK);
+}
+
+/** 自動バックアップの状況を出し、止まっていれば始める・動いていれば止める */
+function openAutoBackupSetting() {
+  requireAdmin_();
+  assertBackupSource_();
+  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
+  const ui = SpreadsheetApp.getUi();
+  const props = PropertiesService.getScriptProperties();
+
+  if (props.getProperty(BACKUP_TRIGGER_PROP)) {
+    // トリガーは作った人にしか見えない。見えないときは、別の人が始めたか、手で消されている
+    if (findBackupTrigger_()) {
+      const last = props.getProperty(BACKUP_LAST_MONTH_PROP);
+      const answer = ui.alert('月末の自動バックアップ: 動いています',
+        backupStatusText_(last) + '\n\n自動バックアップを止めますか？（保存済みのコピーは残ります）', ui.ButtonSet.YES_NO);
+      if (answer !== ui.Button.YES) return;
+      withDocumentLock_(stopAutoBackup_);
+      ui.alert('月末の自動バックアップを止めました。');
+      return;
+    }
+    const answer = ui.alert('月末の自動バックアップ: 確認が必要です',
+      '別の管理者が始めたか、設定が消えています。\nこのアカウントで始め直しますか？（以後はこのアカウントのドライブに保存します）', ui.ButtonSet.YES_NO);
+    if (answer !== ui.Button.YES) return;
+  } else {
+    const answer = ui.alert('月末の自動バックアップ: 止まっています',
+      '始めると、毎月末の夜（' + BACKUP_HOUR + '時台）に、このスプレッドシートを丸ごとマイドライブの専用フォルダへコピーします。\n' +
+      '・自動の分は新しい ' + BACKUP_KEEP + ' 個を残し、古いものはゴミ箱に入れます\n' +
+      '・3月分はずっと残します\n' +
+      '・園児の記録を後で削除しても、コピーには残ります\n\n始めますか？', ui.ButtonSet.YES_NO);
+    if (answer !== ui.Button.YES) return;
+  }
+  const folder = withDocumentLock_(() => startAutoBackup_(new Date()));
+  ui.alert('月末の自動バックアップを始めました',
+    '保存先: マイドライブの「' + folder.getName() + '」\n' + folder.getUrl(), ui.ButtonSet.OK);
+}
+
+function backupStatusText_(last) {
+  const files = listAutoBackups_(getBackupFolder_(false));
+  const latest = files.length ? files[0].file.getName() : 'まだありません';
+  return '最後に済んだ月: ' + (files.length ? last : 'まだありません') + '\n一番新しい自動コピー: ' + latest + '\n残っている自動コピー: ' + files.length + ' 個';
+}
+
+/************ 自動バックアップ ************/
+/**
+ * トリガーから毎日呼ばれる。トリガーから呼ぶため末尾 _ を付けられず、Webアプリからも呼べてしまうので、
+ * 登録済みのトリガーの ID が付いているときだけ動く。
+ */
+function runScheduledBackup(e) {
+  const id = PropertiesService.getScriptProperties().getProperty(BACKUP_TRIGGER_PROP);
+  if (!id || !e || String(e.triggerUid) !== id) return;
+  withDocumentLock_(() => autoBackup_(new Date()));
+}
+
+/** まだコピーしていない月末があればコピーし、古いものを片付ける。コピーしたら true */
+function autoBackup_(now) {
+  const props = PropertiesService.getScriptProperties();
+  const today = Utilities.formatDate(now, BACKUP_TZ, 'yyyy-MM-dd');
+  const month = lastMonthEnd_(today);
+  if (month <= String(props.getProperty(BACKUP_LAST_MONTH_PROP) || '')) return false;
+
+  const folder = getBackupFolder_(false);
+  copySpreadsheet_('【自動】' + month + '月末_' + getSS_().getName() + '_' + today, folder);
+  props.setProperty(BACKUP_LAST_MONTH_PROP, month); // 片付けに失敗しても、翌日に二重にコピーしない
+  trashOldBackups_(folder);
+  return true;
+}
+
+/** today（YYYY-MM-DD）までに来た、一番新しい月末の月。月末の当日ならその月、それ以外は前の月 */
+function lastMonthEnd_(today) {
+  const [y, m, d] = today.split('-').map(Number);
+  const isLastDay = d === new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return isLastDay ? today.slice(0, 7) : previousMonth_(today);
+}
+
+function previousMonth_(ymd) {
+  const [y, m] = ymd.split('-').map(Number);
+  return m === 1 ? (y - 1) + '-12' : y + '-' + String(m - 1).padStart(2, '0');
+}
+
+/** 自動のコピーを新しい月から並べる */
+function listAutoBackups_(folder) {
+  const list = [];
+  const it = folder.getFiles();
+  while (it.hasNext()) {
+    const file = it.next();
+    const m = file.getName().match(BACKUP_AUTO_NAME_RE);
+    if (m && !file.isTrashed()) list.push({ file, month: m[1] });
+  }
+  return list.sort((a, b) => (a.month < b.month ? 1 : a.month > b.month ? -1 : 0));
+}
+
+function trashOldBackups_(folder) {
+  listAutoBackups_(folder)
+    .filter(b => b.month.slice(5) !== BACKUP_FOREVER_MONTH)
+    .slice(BACKUP_KEEP)
+    .forEach(b => b.file.setTrashed(true));
+}
+
+function startAutoBackup_(now) {
+  const props = PropertiesService.getScriptProperties();
+  const folder = getBackupFolder_(true);
+  // 始める前の月の分は作らない。今日が月末なら、今夜の分から作る
+  const before = previousMonth_(Utilities.formatDate(now, BACKUP_TZ, 'yyyy-MM-dd'));
+  const last = String(props.getProperty(BACKUP_LAST_MONTH_PROP) || '');
+  if (last < before) props.setProperty(BACKUP_LAST_MONTH_PROP, before);
+
+  deleteBackupTriggers_();
+  const trigger = ScriptApp.newTrigger('runScheduledBackup').timeBased()
+    .everyDays(1).atHour(BACKUP_HOUR).inTimezone(BACKUP_TZ).create();
+  props.setProperty(BACKUP_TRIGGER_PROP, String(trigger.getUniqueId()));
+  return folder;
+}
+
+function stopAutoBackup_() {
+  PropertiesService.getScriptProperties().setProperty(BACKUP_TRIGGER_PROP, '');
+  deleteBackupTriggers_();
+}
+
+function backupTriggers_() {
+  return ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'runScheduledBackup');
+}
+function findBackupTrigger_() {
+  const id = PropertiesService.getScriptProperties().getProperty(BACKUP_TRIGGER_PROP);
+  return backupTriggers_().find(t => String(t.getUniqueId()) === id) || null;
+}
+function deleteBackupTriggers_() { backupTriggers_().forEach(t => ScriptApp.deleteTrigger(t)); }
+
+/************ コピーと保存先 ************/
+function copySpreadsheet_(name, folder) {
+  SpreadsheetApp.flush();
+  return DriveApp.getFileById(getSS_().getId()).makeCopy(name, folder);
+}
+
+/**
+ * 保存先のフォルダ。まだ無いか、ゴミ箱にあるときは作る。
+ * 開けないとき（別の管理者のフォルダ・完全に削除された）は、replace が true のときだけ作り直す。
+ */
+function getBackupFolder_(replace) {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty(BACKUP_FOLDER_PROP);
+  if (id) {
+    let folder = null;
+    try {
+      folder = DriveApp.getFolderById(id);
+    } catch (e) {
+      if (!replace) {
+        throw new Error('バックアップの保存先フォルダを開けません。バックアップを始めたアカウントで実行するか、' +
+          '「月末の自動バックアップ（開始・停止）」で始め直してください。\n（' + e.message + '）');
+      }
+    }
+    if (folder && !folder.isTrashed()) return folder;
+  }
+  const created = DriveApp.createFolder(getSS_().getName() + '_バックアップ');
+  props.setProperty(BACKUP_FOLDER_PROP, created.getId());
+  return created;
+}
+
+/** コピーしたスプレッドシートにも同じメニューが出るので、そこからバックアップを始めてしまうのを防ぐ */
+function assertBackupSource_() {
+  if (BACKUP_ANY_NAME_RE.test(getSS_().getName())) {
+    throw new Error('これはバックアップのコピーです。元の成長記録のスプレッドシートで実行してください。');
+  }
+}
