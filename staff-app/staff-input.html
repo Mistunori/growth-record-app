@@ -21,7 +21,9 @@ select{font:inherit;font-size:16px;font-weight:500;color:var(--ink);background:v
 .sex{font-size:14px;font-weight:700;color:var(--sub);padding:8px 10px 2px}
 .seg small{font-size:13px;opacity:.85;margin-left:5px;font-variant-numeric:tabular-nums}
 .two{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,8fr)}
-.list{border-right:1px solid var(--line);padding:12px}
+.list{border-right:1px solid var(--line);padding:12px;display:flex;flex-direction:column}
+/* 一覧は右の入力欄と同じ高さの中でスクロールする。人数が多くても数字ボタンを伸ばさない */
+.kids{flex:1;position:relative}.kids>div{position:absolute;inset:0;overflow-y:auto;background:linear-gradient(var(--panel) 30%,transparent) 0 0/100% 36px local no-repeat,linear-gradient(transparent,var(--panel) 70%) 0 100%/100% 36px local no-repeat,linear-gradient(var(--line),transparent) 0 0/100% 12px no-repeat,linear-gradient(transparent,var(--line)) 0 100%/100% 12px no-repeat}
 .sum{display:flex;font-size:14px;white-space:nowrap;justify-content:space-between;font-weight:700;padding:0 6px}
 .bar{height:8px;border-radius:4px;background:var(--soft);margin:6px 6px 10px;overflow:hidden}.bar i{display:block;height:100%;background:var(--go)}
 .kid{display:flex;width:100%;align-items:center;justify-content:space-between;gap:8px;padding:4px 10px;border-radius:8px;text-align:left}
@@ -60,7 +62,7 @@ select{font:inherit;font-size:16px;font-weight:500;color:var(--ink);background:v
 .note button{background:var(--panel);border-radius:8px;padding:4px 16px;font-weight:700}
 .wait{padding:60px 20px;text-align:center}.wait .go{margin-top:16px;padding:6px 28px}
 .tip{font-size:14px;color:var(--sub)}
-@media(max-width:640px){header{padding-block:10px}.seg.cls{display:none}.phone{display:flex!important}.opts{width:100%;flex-wrap:nowrap;gap:8px}.opts label{flex:1;display:block;font-size:13px}.opts select{display:block;width:100%;padding:4px 6px}.two{display:block}.list{border:0}
+@media(max-width:640px){header{padding-block:10px}.seg.cls{display:none}.phone{display:flex!important}.opts{width:100%;flex-wrap:nowrap;gap:8px}.opts label{flex:1;display:block;font-size:13px}.opts select{display:block;width:100%;padding:4px 6px}.two,.list{display:block}.list{border:0}.kids>div{position:static}
 .app[data-view=list] .entry,.app[data-view=entry] .list,.app[data-view=entry] .top{display:none}.back{display:block}.entry{padding:12px;min-height:0}
 .top{padding:10px}.seg{width:100%}.seg button{flex:1;padding:2px 4px;font-size:15px}.who h2{font-size:23px}.box strong{font-size:33px}.box{padding:8px 10px}.pv b{font-size:24px}.pv small{font-size:13px}}
 </style></head><body>
@@ -368,6 +370,17 @@ function notes() {
     : `<div class="note" role="alert">${who(it)}（${mine(it)}）を保存できませんでした。${esc(it.p.msg)}<div><button data-a="retry" data-x="${esc(it.id)}">もう一度送る</button><button data-a="drop" data-x="${esc(it.id)}">この値を取り消す</button></div></div>`).join('') +
     (D ? D.notices.map(t => `<div class="note">${esc(t)}</div>`).join('') : '');
 }
+let shown = '';
+/** 描き直しても一覧の位置を保つ。選んだ子が変わったときは、見えていなければ見える所まで動かす */
+function reveal(top, now) {
+  const box = $('kids'), on = box.querySelector('.on');
+  box.scrollTop = top;
+  if (now !== shown && on) {
+    const b = box.getBoundingClientRect(), o = on.getBoundingClientRect();
+    if (o.top < b.top || o.bottom > b.bottom) box.scrollTop += o.top - b.top - (b.height - o.height) / 2;
+  }
+  shown = now;
+}
 function draw() {
   const app = $('app'), A = document.activeElement && document.activeElement.dataset;
   net();
@@ -375,13 +388,15 @@ function draw() {
   notes();
   const key = A && A.a && app.contains(document.activeElement) ? `[data-a="${A.a}"]` + (A.x ? `[data-x="${CSS.escape(A.x)}"]` : '') : '';
   const l = kids(), n = l.filter(full).length, o = l.filter(c => off[c.cid]).length, G = grades(), q = groups(S.grade), cnt = g => { const a = pick(g, '*', ''); return a.filter(full).length + '/' + a.length; };
+  const top = $('kids') ? $('kids').scrollTop : 0;
   app.dataset.view = S.view;
   app.innerHTML = `<div class="top"><div class="seg cls" role="group" aria-label="クラス">${G.map(g => `<button data-a="grade" data-x="${esc(g)}" aria-pressed="${g === S.grade}">${esc(g)}<small>${cnt(g)}</small></button>`).join('')}</div>
 <div class="opts phone">${sel('grade', 'クラス', G.map(g => [g, g + '（' + cnt(g) + '）']), S.grade)}</div>
 ${q.length > 1 ? `<div class="seg" role="group" aria-label="組">${q.map(x => [x, x === '' ? '組なし' : x + '組']).concat([['*', '全員']]).map(([x, t]) => `<button data-a="group" data-x="${esc(x)}" aria-pressed="${x === S.group}">${esc(t)}</button>`).join('')}</div>` : ''}
 <div class="opts">${sel('ym', '月', D.months.map(m => [m, Number(m.slice(5)) + '月']), D.ym)}${sel('sex', '男女', [['', '分けない'], ['mf', '男女別に並べる'], ['m', '男の子だけ'], ['f', '女の子だけ']], S.sex)}${sel('mode', '測るもの', [['hw', '身長と体重'], ['h', '身長だけ'], ['w', '体重だけ']], S.mode)}</div></div>
-<div class="two"><div class="list"><div class="sum"><span>生年月日順</span><span>${n}/${l.length}人${o ? '・お休み' + o : ''}</span></div><div class="bar"><i style="width:${l.length ? n / l.length * 100 : 0}%"></i></div>${l.map((c, i) => (S.sex === 'mf' && (!i || l[i - 1].gender !== c.gender) ? `<div class="sex">${c.gender === 'male' ? '男の子' : c.gender === 'female' ? '女の子' : '性別なし'}</div>` : '') + `<button class="kid${c.cid === S.sel ? ' on' : ''}" data-a="kid" data-x="${esc(c.cid)}"><b>${esc(c.name)}<small>${day(c.birthday)}${S.group === '*' && q.length > 1 && c.group ? '・' + esc(c.group) + '組' : ''}</small></b><span>${status(c)}</span></button>`).join('')}</div><div class="entry">${entry()}</div></div>
+<div class="two"><div class="list"><div class="sum"><span>生年月日順</span><span>${n}/${l.length}人${o ? '・お休み' + o : ''}</span></div><div class="bar"><i style="width:${l.length ? n / l.length * 100 : 0}%"></i></div><div class="kids"><div id="kids">${l.map((c, i) => (S.sex === 'mf' && (!i || l[i - 1].gender !== c.gender) ? `<div class="sex">${c.gender === 'male' ? '男の子' : c.gender === 'female' ? '女の子' : '性別なし'}</div>` : '') + `<button class="kid${c.cid === S.sel ? ' on' : ''}" data-a="kid" data-x="${esc(c.cid)}"><b>${esc(c.name)}<small>${day(c.birthday)}${S.group === '*' && q.length > 1 && c.group ? '・' + esc(c.group) + '組' : ''}</small></b><span>${status(c)}</span></button>`).join('')}</div></div></div><div class="entry">${entry()}</div></div>
 <div class="msg" role="status"><span>${esc(S.msg || '小数点は押さなくても入ります（985 なら 98.5）')}</span>${S.msg && S.last && !S.last.odd ? '<button data-a="undo">取り消す</button>' : ''}</div>`;
+  reveal(top, [S.grade, S.group, S.sex, S.sel].join('|'));
   if (A && A.s && $(A.s + '-s')) $(A.s + '-s').focus({ preventScroll: true });
   if (key && app.querySelector(key)) app.querySelector(key).focus({ preventScroll: true });
 }
