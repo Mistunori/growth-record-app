@@ -32,23 +32,21 @@
 </head>
 <body>
 <div id="msg" class="errors"></div>
-<p class="sub" id="loading">読み込み中…</p>
-<section id="outBox" class="hidden"></section>
-<section id="newBox" class="hidden"></section>
-<section id="readBox" class="hidden">
-  <h2 id="readTitle"></h2>
-  <p id="readHint"></p>
-  <p><input id="file" type="file" accept=".xls" multiple></p>
-  <div id="linkBox"></div>
+<section>
+  <h2>わんぱくランチの「身長体重リスト」を選ぶ</h2>
+  <p><input id="file" type="file" accept=".xls" disabled></p>
+  <p class="sub" id="fileHint">読み込み中…</p>
 </section>
+<section id="linkBox" class="hidden"></section>
+<section id="outBox" class="hidden"></section>
 <div class="foot"><button id="closeBtn">閉じる</button></div>
 
 <script>
   // ==== Excel（.xls = BIFF8）の読み書き ====
-  // ライブラリは使わない。書くときは、外部ツールが出力したファイルの書式・保護・見出しをそのまま写し、園児の行だけを作り直す。
+  // ライブラリは使わない。書き込みは、もともと入っている数値を同じ長さのまま置き換えるだけで、ほかの部分は1バイトも変えない。
   const XLS_BROKEN = 'このExcelは読めませんでした。わんぱくランチの外部ツールで出力し直してください。';
 
-  /** 複合ファイルから Workbook の中身を取り出す */
+  /** 複合ファイルから Workbook の中身を取り出す。at(p) は、中身の位置 p が元のファイルのどこにあるか */
   function openXls(bytes) {
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     if (bytes.length < 512 || dv.getUint32(0, true) !== 0xE011CFD0 || dv.getUint32(4, true) !== 0xE11AB1A1) {
@@ -82,44 +80,11 @@
       }
     });
     if (!book || book.length < dv.getUint32(56, true)) throw new Error(XLS_BROKEN);
+    const sectors = chain(book.start);
+    const at = p => (sectors[Math.floor(p / size)] + 1) * size + p % size;
     const data = new Uint8Array(book.length);
-    chain(book.start).forEach((s, i) => {
-      const at = (s + 1) * size;
-      if (i * size < book.length) data.set(bytes.subarray(at, at + Math.min(size, book.length - i * size)), i * size);
-    });
-    return data;
-  }
-
-  /** Workbook の中身だけを入れた複合ファイルを作る */
-  function wrapXls(stream) {
-    const length = Math.max(4096, stream.length); // これより短いと別の入れ方（ミニストリーム）になるため、後ろを0で埋める
-    const n = Math.ceil(length / 512), fats = Math.ceil((n + 2) / 127);
-    if (fats > 109) throw new Error('Excelが大きすぎます。');
-    const out = new Uint8Array((1 + fats + 1 + n) * 512), dv = new DataView(out.buffer);
-    [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1].forEach((b, i) => { out[i] = b; });
-    [[24, 0x3E], [26, 3], [28, 0xFFFE], [30, 9], [32, 6]].forEach(([o, v]) => dv.setUint16(o, v, true));
-    [[44, fats], [48, fats], [56, 4096], [60, 0xFFFFFFFE], [68, 0xFFFFFFFE]].forEach(([o, v]) => dv.setUint32(o, v, true));
-    for (let i = 0; i < 109; i++) dv.setUint32(76 + i * 4, i < fats ? i : 0xFFFFFFFF, true);
-    for (let i = 0; i < fats * 128; i++) { // セクターの並び: FAT、ディレクトリ、中身
-      const v = i < fats ? 0xFFFFFFFD : i === fats || i === fats + n ? 0xFFFFFFFE : i < fats + n ? i + 1 : 0xFFFFFFFF;
-      dv.setUint32(512 + i * 4, v, true);
-    }
-    const dir = (1 + fats) * 512;
-    const entry = (i, name, type, start, len, child) => {
-      const o = dir + i * 128;
-      for (let k = 0; k < name.length; k++) dv.setUint16(o + k * 2, name.charCodeAt(k), true);
-      if (name) dv.setUint16(o + 64, name.length * 2 + 2, true);
-      out[o + 66] = type;
-      out[o + 67] = 1;
-      [[68, 0xFFFFFFFF], [72, 0xFFFFFFFF], [76, child], [116, start], [120, len]].forEach(([k, v]) => dv.setUint32(o + k, v, true));
-    };
-    entry(0, 'Root Entry', 5, 0xFFFFFFFE, 0, 1);
-    out.set([0x20, 8, 2, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46], dir + 80); // Excel のブックを表す番号
-    entry(1, 'Workbook', 2, fats + 1, length, 0xFFFFFFFF);
-    entry(2, '', 0, 0, 0, 0xFFFFFFFF);
-    entry(3, '', 0, 0, 0, 0xFFFFFFFF);
-    out.set(stream, dir + 512);
-    return out;
+    for (let p = 0; p < book.length; p += size) data.set(bytes.subarray(at(p), at(p) + Math.min(size, book.length - p)), p);
+    return { data, at };
   }
 
   /** 共有文字列（SST とその続きの CONTINUE）を配列にする。chunks は各レコードの中身 */
@@ -155,254 +120,99 @@
     return v & 1 ? n / 100 : n;
   }
 
-  /** Workbook の中身を { globals, sheets, strings } に分ける。レコードは { op, body } */
-  function readBook(d) {
-    const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
-    const records = from => {
-      const out = [];
+  /** シートごとに { name, cells } を返す。cells は '行,列'（0始まり）→ { v, pos, kind }。pos は数値の置き場所 */
+  function readXlsSheets(book) {
+    const d = book.data, dv = new DataView(d.buffer);
+    const sheets = [], sst = [];
+    let strings = [], base1904 = false;
+    const records = (from, fn) => {
       for (let p = from; p + 4 <= d.length;) {
         const op = dv.getUint16(p, true), len = dv.getUint16(p + 2, true);
-        if (p + 4 + len > d.length) break;
-        out.push({ op, body: d.subarray(p + 4, p + 4 + len) });
-        if (op === 0x0A) return out;
+        if (p + 4 + len > d.length) throw new Error(XLS_BROKEN);
+        if (fn(op, p + 4, len) === false || op === 0x0A) return;
         p += 4 + len;
       }
-      throw new Error(XLS_BROKEN);
     };
-    const u16 = (b, i) => b[i] | (b[i + 1] << 8);
-    const u32 = (b, i) => (u16(b, i) | (u16(b, i + 2) << 16)) >>> 0;
-    const globals = records(0), sheets = [], sst = [];
-    globals.forEach(({ op, body: b }, i) => {
-      if (op === 0x809 && u16(b, 0) !== 0x600) throw new Error(XLS_BROKEN);
+    let prev = 0;
+    records(0, (op, p, len) => {
+      if (op === 0x809 && dv.getUint16(p, true) !== 0x600) throw new Error(XLS_BROKEN);
       if (op === 0x2F) throw new Error('パスワード付きのExcelは読めません。');
-      if (op === 0x22 && u16(b, 0) === 1) throw new Error(XLS_BROKEN); // 日付の数え方が違う形式
+      if (op === 0x22) base1904 = dv.getUint16(p, true) === 1;
       if (op === 0x85) {
+        const n = d[p + 6], wide = d[p + 7] & 1;
         let name = '';
-        for (let k = 0; k < b[6]; k++) name += String.fromCharCode(b[7] & 1 ? u16(b, 8 + k * 2) : b[8 + k]);
-        sheets.push({ name, records: records(u32(b, 0)) });
+        for (let i = 0; i < n; i++) name += String.fromCharCode(wide ? dv.getUint16(p + 8 + i * 2, true) : d[p + 8 + i]);
+        sheets.push({ name, offset: dv.getUint32(p, true), cells: new Map() });
       }
-      if (op === 0xFC) { sst.push(b); for (let k = i + 1; globals[k].op === 0x3C; k++) sst.push(globals[k].body); }
+      if (op === 0xFC || (op === 0x3C && prev === 0xFC)) { sst.push(d.subarray(p, p + len)); prev = 0xFC; } else prev = op;
     });
-    const strings = sst.length ? readSst(sst) : [];
-    // cells: '行,列'（0始まり）→ { r, c, xf, v }。v が null なら書式だけの空欄。rows: 行 → ROW レコードの中身。cols: 列の書式
+    if (base1904) throw new Error(XLS_BROKEN);
+    if (sst.length) strings = readSst(sst);
     sheets.forEach(sh => {
-      sh.cells = new Map(); sh.rows = new Map(); sh.cols = [];
-      const put = (r, c, xf, v) => sh.cells.set(r + ',' + c, { r, c, xf, v });
-      sh.records.forEach(({ op, body: b }) => {
-        const f64 = i => new DataView(b.buffer, b.byteOffset + i, 8).getFloat64(0, true);
-        const r = u16(b, 0), c = u16(b, 2);
-        if (op === 0x208) sh.rows.set(r, b);
-        else if (op === 0x7D) for (let k = r; k <= Math.min(c, 255); k++) sh.cols[k] = u16(b, 6);
-        else if (op === 0xFD) put(r, c, u16(b, 4), strings[u32(b, 6)] || '');
-        else if (op === 0x27E) put(r, c, u16(b, 4), readRk(u32(b, 6) | 0));
-        else if (op === 0x203) put(r, c, u16(b, 4), f64(6));
-        else if (op === 0x201) put(r, c, u16(b, 4), null);
-        else if (op === 0xBD) for (let i = 4; i + 6 < b.length; i += 6) put(r, c + (i - 4) / 6, u16(b, i), readRk(u32(b, i + 2) | 0));
-        else if (op === 0xBE) for (let i = 4; i + 2 < b.length; i += 2) put(r, c + (i - 4) / 2, u16(b, i), null);
-        else if (op === 0x06 || op === 0x204 || op === 0x205 || op === 0xD6) throw new Error(XLS_BROKEN); // 数式など、外部ツールの出力には無いもの
-      });
-    });
-    return { globals, sheets, strings };
-  }
-
-  /** 見出し（「園児ID」のある行）の位置と、項目名 → 列番号。園児のシートでなければ null */
-  function sheetHead(sh) {
-    const id = [...sh.cells.values()].find(x => x.v === '園児ID');
-    if (!id) return null;
-    const col = {};
-    sh.cells.forEach(x => { if (x.r === id.r && typeof x.v === 'string' && x.v && !(x.v in col)) col[x.v] = x.c; });
-    const kind = '身長' in col && '体重' in col && '日付' in col ? 'measure' : '生年月日' in col ? 'children' : '';
-    return kind && '氏名' in col ? { row: id.r, col, kind } : null;
-  }
-
-  // ---- 書き込み ----
-  const bytesOf = (...parts) => { const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0)); let o = 0; parts.forEach(p => { out.set(p, o); o += p.length; }); return out; };
-  const w16 = (...v) => { const b = new Uint8Array(v.length * 2); v.forEach((x, i) => { b[i * 2] = x & 255; b[i * 2 + 1] = (x >> 8) & 255; }); return b; };
-  const w32 = (...v) => { const b = new Uint8Array(v.length * 4), d = new DataView(b.buffer); v.forEach((x, i) => d.setUint32(i * 4, x >>> 0, true)); return b; };
-  const record = (op, body) => bytesOf(w16(op, body.length), body);
-
-  function cellRecord(x, stringIndex) {
-    const head = w16(x.r, x.c, x.xf);
-    if (x.v === null) return record(0x201, head);
-    if (typeof x.v === 'string') return record(0xFD, bytesOf(head, w32(stringIndex(x.v))));
-    const n = Math.round(x.v * 100);
-    if (Math.abs(n) < 0x1FFFFFFF && n / 100 === x.v) return record(0x27E, bytesOf(head, w32(Number.isInteger(x.v) ? (x.v << 2) | 2 : (n << 2) | 3)));
-    const f = new Uint8Array(8);
-    new DataView(f.buffer).setFloat64(0, x.v, true);
-    return record(0x203, bytesOf(head, f));
-  }
-
-  /**
-   * もとのファイル（またはひな形）の見出しより下を、渡した行に置き換えたファイルを作る。
-   * rowsOf(シート名) は [{ 項目名: 値 }]。値が null なら書式だけの空欄。
-   * 身長体重リストは最初の園児の行の書式を、園児リストは空いている行（＝列）の書式を使う。
-   */
-  function buildXls(bytes, rowsOf) {
-    const book = readBook(openXls(bytes));
-    const heads = book.sheets.map(sheetHead);
-    const strings = [], index = new Map();
-    const stringIndex = s => { if (!index.has(s)) { index.set(s, strings.length); strings.push(s); } return index.get(s); };
-    let uses = 0;
-    // 園児が1人もいないクラスには見本の行が無いので、ほかのクラスの行を借りる
-    const sample = book.sheets.map((sh, i) => (heads[i] && sh.rows.has(heads[i].row + 1) && sh.cells.has((heads[i].row + 1) + ',0') ? { sh, r: heads[i].row + 1 } : null));
-    const bodies = book.sheets.map((sh, i) => {
-      const head = heads[i];
-      const cells = [...sh.cells.values()].filter(x => !head || x.r <= head.row);
-      const rows = new Map([...sh.rows].filter(([r]) => !head || r <= head.row));
-      if (head) {
-        const from = sample[i] || sample.find(Boolean);
-        if (!from) throw new Error('園児が1人も入っていないExcelです。外部ツールで出力し直してください。');
-        rowsOf(sh.name).forEach((row, k) => {
-          const r = head.row + 1 + k;
-          const line = Object.keys(row).map(key => {
-            const c = head.col[key];
-            if (c === undefined) throw new Error('「' + key + '」の列がExcelにありません。');
-            const model = from.sh.cells.get(from.r + ',' + c);
-            return { r, c, xf: head.kind === 'children' || !model ? sh.cols[c] || 15 : model.xf, v: row[key] };
-          });
-          cells.push(...line);
-          const b = new Uint8Array(from.sh.rows.get(from.r));
-          b.set(w16(r, 0, Math.max(...line.map(x => x.c)) + 1));
-          rows.set(r, b);
-        });
-      }
-      cells.sort((a, b) => a.r - b.r || a.c - b.c);
-      uses += cells.filter(x => typeof x.v === 'string').length;
-      return { sh, cells, rows };
-    });
-    // シートの中の位置（INDEX・DBCELL）は、シートの先頭からの位置で作り、あとで先頭の位置を足す
-    const sheetBytes = bodies.map(({ sh, cells, rows }) => (start => {
-      const nums = [...new Set([...rows.keys(), ...cells.map(x => x.r)])].sort((a, b) => a - b);
-      const blocks = [];
-      nums.forEach(r => { const k = Math.floor(r / 32); if (!blocks[k]) blocks[k] = []; blocks[k].push(r); });
-      const parts = [];
-      let pos = start, indexAt = -1, defCol = 0, done = false;
-      const dbCells = [];
-      const push = b => { parts.push(b); pos += b.length; };
-      const emitRows = () => {
-        done = true;
-        blocks.filter(Boolean).forEach(list => {
-          const first = pos;
-          list.forEach(r => push(record(0x208, rows.get(r) || bytesOf(w16(r, 0, 1, 0x10E, 0, 0), w16(0x100, 15)))));
-          let prev = first + 20; // 最初の行だけは、2つ目の ROW の位置から数える決まり
-          const gaps = list.map(r => {
-            const at = pos;
-            cells.filter(x => x.r === r).forEach(x => push(cellRecord(x, stringIndex)));
-            const gap = at - prev;
-            prev = at;
-            return gap;
-          });
-          dbCells.push(pos);
-          push(record(0xD7, bytesOf(w32(pos - first), w16(...gaps))));
-        });
-      };
-      const skip = new Set([0x208, 0xFD, 0x27E, 0x203, 0x201, 0xBD, 0xBE, 0xD7]);
-      sh.records.forEach(({ op, body }) => {
-        if (skip.has(op)) { if (!done) emitRows(); return; }
-        if (op === 0x55) defCol = pos;
-        if (op === 0x20B) { indexAt = parts.length; push(record(0x20B, new Uint8Array(16 + blocks.filter(Boolean).length * 4))); return; }
-        if (op === 0x200) {
-          const b = new Uint8Array(body);
-          b.set(w32(nums[0] || 0, nums.length ? nums[nums.length - 1] + 1 : 0));
-          push(record(op, b));
-          if (!done && nums.length) emitRows();
-          return;
+      const put = (r, c, cell) => sh.cells.set(r + ',' + c, cell);
+      records(sh.offset, (op, p, len) => {
+        if (op === 0xFD) put(dv.getUint16(p, true), dv.getUint16(p + 2, true), { v: strings[dv.getUint32(p + 6, true)] || '' });
+        else if (op === 0x27E) put(dv.getUint16(p, true), dv.getUint16(p + 2, true), { v: readRk(dv.getInt32(p + 6, true)), pos: p + 6, kind: 'rk' });
+        else if (op === 0x203) put(dv.getUint16(p, true), dv.getUint16(p + 2, true), { v: dv.getFloat64(p + 6, true), pos: p + 6, kind: 'num' });
+        else if (op === 0xBD) {
+          const r = dv.getUint16(p, true), c = dv.getUint16(p + 2, true);
+          for (let i = 0; i < (len - 6) / 6; i++) put(r, c + i, { v: readRk(dv.getInt32(p + 6 + i * 6, true)), pos: p + 6 + i * 6, kind: 'rk' });
         }
-        push(record(op, body));
       });
-      if (indexAt !== -1) parts[indexAt] = record(0x20B, w32(0, nums[0] || 0, nums.length ? nums[nums.length - 1] + 1 : 0, defCol, ...dbCells));
-      return bytesOf(...parts);
-    }));
-    sheetBytes.forEach(make => make(0)); // 先に1回作って、使う文字列を全部そろえる
-    // 共有文字列。1つのレコードに入る長さ（8224）を超えたら、文字列の切れ目で CONTINUE に分ける
-    const chunks = [[w32(uses, strings.length)]], places = [];
-    let size = 8;
-    strings.forEach((s, i) => {
-      const b = bytesOf(w16(s.length), [1], w16(...[...Array(s.length).keys()].map(k => s.charCodeAt(k))));
-      if (size + b.length > 8224) { chunks.push([]); size = 0; }
-      if (i % 8 === 0) places.push([chunks.length - 1, size]);
-      chunks[chunks.length - 1].push(b);
-      size += b.length;
     });
-    const globals = start => {
-      const parts = [], sstAt = [];
-      let pos = 0, n = 0;
-      const push = b => { parts.push(b); pos += b.length; };
-      let inSst = false;
-      book.globals.forEach(({ op, body }) => {
-        if (op === 0xFC) {
-          inSst = true;
-          chunks.forEach((c, i) => { sstAt.push(pos); push(record(i ? 0x3C : 0xFC, bytesOf(...c))); });
-          return;
-        }
-        if (inSst && op === 0x3C) return;
-        inSst = false;
-        if (op === 0x85) { const b = new Uint8Array(body); b.set(w32(start[n++] || 0)); push(record(op, b)); return; }
-        if (op === 0xFF) { push(record(op, bytesOf(w16(8), ...places.map(([c, o]) => bytesOf(w32(sstAt[c] + 4 + o), w16(o + 4, 0)))))); return; }
-        push(record(op, body));
-      });
-      return bytesOf(...parts);
-    };
-    let at = globals([]).length;
-    const starts = [], out = [];
-    sheetBytes.forEach(make => { const b = make(at); starts.push(at); at += b.length; out.push(b); });
-    return wrapXls(bytesOf(globals(starts), ...out));
+    return sheets;
   }
 
   const lunchId = v => (typeof v === 'number' && v > 0 && v === Math.floor(v) ? String(v) : '');
-  const serialToDate = n => (typeof n === 'number' && n > 0 ? new Date(Math.round((n - 25569) * 86400000)).toISOString().slice(0, 10) : '');
   const dateToSerial = s => Date.parse(s + 'T00:00:00Z') / 86400000 + 25569;
 
-  /** 外部ツールのExcelを読む。kind は 'measure'（身長体重リスト）か 'children'（園児リスト） */
+  /** 外部ツールの「身長体重リスト」を読む */
   function parseLunchXls(bytes) {
-    const rows = [], seen = new Set(), found = [];
-    readBook(openXls(bytes)).sheets.forEach(sh => {
-      const head = sheetHead(sh);
-      if (!head) return;
-      found.push({ name: sh.name, kind: head.kind });
-      const lines = new Set([...sh.cells.values()].map(x => x.r).filter(r => r > head.row));
-      [...lines].sort((a, b) => a - b).forEach(r => {
-        const val = key => { const x = sh.cells.get(r + ',' + head.col[key]); return x && x.v !== null ? x.v : ''; };
-        const id = lunchId(val('園児ID'));
-        if (!id) return;
+    const book = openXls(bytes);
+    const rows = [], seen = new Set();
+    readXlsSheets(book).forEach(sh => {
+      const val = (r, c) => { const x = sh.cells.get(r + ',' + c); return x ? x.v : ''; };
+      let head = -1, last = 0;
+      sh.cells.forEach((x, k) => {
+        const r = Number(k.split(',')[0]);
+        last = Math.max(last, r);
+        if (x.v === '園児ID' && head === -1) head = r;
+      });
+      if (head === -1) return;
+      const col = {};
+      for (let c = 0; c < 40; c++) { const v = val(head, c); if (v && !(v in col)) col[v] = c; }
+      if (['氏名', '性別', '日付', '身長', '体重'].some(k => !(k in col))) return;
+      for (let r = head + 1; r <= last; r++) {
+        const id = lunchId(val(r, col['園児ID']));
+        if (!id) continue;
         if (seen.has(id)) throw new Error('同じ園児IDの行が2つあります。外部ツールで出力し直してください。');
         seen.add(id);
-        rows.push({ id, no: Number(val('出席番号')) || 0, name: String(val('氏名')), gender: String(val('性別')), cls: sh.name,
-          birthday: head.kind === 'children' ? serialToDate(val('生年月日')) : '' });
-      });
+        const at = key => sh.cells.get(r + ',' + col[key]);
+        rows.push({ id, name: String(val(r, col['氏名'])), gender: String(val(r, col['性別'])), cls: sh.name, cells: { date: at('日付'), h: at('身長'), w: at('体重') } });
+      }
     });
-    const kinds = [...new Set(found.map(f => f.kind))];
-    if (kinds.length !== 1 || !rows.length) throw new Error('「身長体重リスト」か「登録用園児リスト」のExcelではないようです。わんぱくランチの外部ツールで出力したファイルを選んでください。');
-    return { kind: kinds[0], rows, classes: found.map(f => f.name) };
+    if (!rows.length) throw new Error('「身長体重リスト」のExcelではないようです。外部ツールの「身長体重リストの作成」で出力したファイルを選んでください。');
+    return { rows, book, bytes };
   }
 
-  /** 園児の情報を除いたひな形を作る（保存しておくもの）。身長体重リストは、書式の見本として空の行を1つ残す */
-  function makeLunchForm(bytes, kind) {
-    const blank = {};
-    (kind === 'measure' ? ['園児ID', '出席番号', '氏名', '性別', '日付', '身長', '体重'] : ['園児ID', '氏名']).forEach(k => { blank[k] = null; });
-    return buildXls(bytes, () => [blank]);
+  /** 身長体重リストに記入した新しいファイルを返す。fills: [{ row, date: 'yyyy-MM-dd', h, w }] */
+  function fillLunchXls(file, fills) {
+    const out = new Uint8Array(file.bytes);
+    const write = (cell, n) => {
+      if (!cell || cell.pos === undefined) throw new Error('記入する欄が空になっている行があります。外部ツールで出力し直したExcelを、そのまま選んでください。');
+      const d = new DataView(new ArrayBuffer(8));
+      let len = 8;
+      if (cell.kind === 'num') d.setFloat64(0, n, true);
+      else { d.setInt32(0, (Math.round(n * 100) << 2) | 3, true); len = 4; } // RK 形式（100倍した整数）。日付（5桁）でもあふれない
+      for (let i = 0; i < len; i++) out[file.book.at(cell.pos + i)] = d.getUint8(i);
+    };
+    fills.forEach(f => {
+      write(f.row.cells.date, dateToSerial(f.date));
+      write(f.row.cells.h, f.h);
+      write(f.row.cells.w, f.w);
+    });
+    return out;
   }
-  const formClasses = bytes => readBook(openXls(bytes)).sheets.filter(sheetHead).map(sh => sh.name);
-
-  /** 身長体重リストを作る。rows: [{ id, no, name, gender, cls }]、fills: 園児ID → { h, w }。fills に無い園児は 0（取り込まれない） */
-  function makeMeasureXls(form, rows, fills, date) {
-    return buildXls(form, name => rows.filter(r => r.cls === name).sort((a, b) => a.no - b.no || Number(a.id) - Number(b.id)).map(r => {
-      const f = fills.get(r.id) || { h: 0, w: 0 };
-      return { 園児ID: Number(r.id), 出席番号: r.no, 氏名: r.name, 性別: r.gender, 日付: dateToSerial(date), 身長: f.h, 体重: f.w };
-    }));
-  }
-
-  /** 新しい園児だけの登録用園児リストを作る。園児IDはわんぱくランチが付けるので空欄にする。kids: [{ name, birthday, gender, cls }] */
-  function makeRegisterXls(form, kids) {
-    return buildXls(form, name => kids.filter(k => k.cls === name).map(k => {
-      const row = { 氏名: k.name, 生年月日: dateToSerial(k.birthday) };
-      if (k.gender) row['性別'] = k.gender;
-      return row;
-    }));
-  }
-
-  function toBase64(bytes) { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); }
-  function fromBase64(s) { return Uint8Array.from(atob(s), c => c.charCodeAt(0)); }
 
   // ==== 園児の対応付け ====
   /** 空白などを除き、カタカナをひらがなにそろえる */
@@ -413,94 +223,90 @@
   /** 成長記録の氏名の、終わりにあるかなの部分（「椎実はなこ」→「はなこ」）。2文字に満たなければ空 */
   function kanaTail(name) { const m = kana(name).match(/[\u3041-\u3096ー]{2,}$/); return m ? m[0] : ''; }
 
-  /** 2人の情報を比べる。true=同じ / false=違う / null=どちらかに情報が無い */
+  /** 2人の情報を比べる。full は氏名がすべて同じ、name は名（かなの部分）が合う */
   function compareChild(l, c) {
-    const eq = (a, b) => (a && b ? a === b : null);
-    const tail = kanaTail(c.name);
-    return { birthday: eq(l.birthday, c.birthday), gender: eq(l.gender, c.gender), cls: eq(kana(l.cls), kana(c.class)), full: kana(l.name) === kana(c.name), name: kana(l.name) === kana(c.name) || (tail ? kana(l.name).endsWith(tail) : null) };
+    const full = kana(l.name) === kana(c.name), tail = kanaTail(c.name);
+    return { full, name: full || (!!tail && kana(l.name).endsWith(tail)), gender: !!l.gender && l.gender === c.gender, cls: kana(l.cls) === kana(c.class) };
   }
 
   /**
-   * わんぱくランチの園児ごとに、成長記録の園児を決める。[{ row, child_id, state, diff }]
-   * state: saved=対応表にある / auto=ほぼ確実 / check=違う所か足りない情報があるので見てもらう / none=見つからない
+   * わんぱくランチの園児ごとに、成長記録の園児を決める。[{ row, child_id, state, diff, options }]
+   * links: [{ lunch_id, child_id }]（child_id が空なら、前に「成長記録にいない」を選んだ園児）
+   * state: saved=前に決めた / auto=自動で決まった / check=違う所があるので見てもらう / choose=2人以上いるので選んでもらう / none=見つからない / skip=前に「いない」を選んだ
    */
   function matchLunchChildren(rows, children, links) {
-    const saved = new Map(links.map(x => [x.lunch_id, x.child_id]));
-    const used = new Set(links.map(x => x.child_id));
-    const result = new Map(rows.map(r => [r.id, { row: r, child_id: saved.get(r.id) || '', state: saved.has(r.id) ? 'saved' : 'none', diff: [] }]));
-    // score が最も高い相手が、お互いに1人だけのときに組にする
-    const pass = (state, score) => {
-      const ls = rows.filter(r => result.get(r.id).state === 'none');
-      const cs = children.filter(c => !c.graduated && !used.has(c.child_id));
-      const best = (x, list, f) => {
-        let top = 0, hit = [];
-        list.forEach(y => { const s = f(x, y); if (s > top) { top = s; hit = [y]; } else if (s && s === top) hit.push(y); });
-        return hit.length === 1 ? hit[0] : null;
-      };
-      const pairs = [];
-      ls.forEach(l => {
-        const c = best(l, cs, (a, b) => score(compareChild(a, b)));
-        if (c && best(c, ls, (a, b) => score(compareChild(b, a))) === l) pairs.push([l, c]);
-      });
-      pairs.forEach(([l, c]) => {
-        const r = result.get(l.id), m = compareChild(l, c);
+    const known = new Map(links.map(x => [x.lunch_id, x.child_id]));
+    const first = !links.some(x => x.child_id);
+    // 登録し直されて園児IDが変わった子も探せるよう、このExcelにいる園児の組だけを使用済みとみなす
+    const inFile = new Set(rows.map(r => r.id));
+    const used = new Set(links.filter(x => x.child_id && inFile.has(x.lunch_id)).map(x => x.child_id));
+    const result = rows.map(row => {
+      const cid = known.get(row.id);
+      return { row, child_id: cid || '', state: cid ? 'saved' : known.has(row.id) ? 'skip' : 'none', diff: [], options: [] };
+    });
+    const free = () => children.filter(c => !c.graduated && !used.has(c.child_id));
+    // 条件に合う相手が、お互いに1人だけのときに組にする
+    const pass = (state, ok) => {
+      const ls = result.filter(m => m.state === 'none' || (m.state === 'skip' && state === 'auto'));
+      const cs = free();
+      const hits = ls.map(m => cs.filter(c => ok(compareChild(m.row, c))));
+      const count = new Map();
+      hits.forEach(h => h.forEach(c => count.set(c, (count.get(c) || 0) + 1)));
+      ls.forEach((m, i) => {
+        if (hits[i].length !== 1 || count.get(hits[i][0]) !== 1) return;
+        const c = hits[i][0], q = compareChild(m.row, c);
         used.add(c.child_id);
-        Object.assign(r, { child_id: c.child_id, state, diff: state === 'auto' ? [] : ['birthday', 'gender', 'cls', 'name'].filter(k => m[k] === false) });
+        Object.assign(m, { child_id: c.child_id, state, diff: state === 'check' ? ['name', 'gender', 'cls'].filter(k => (k === 'name' ? !q.full : !q[k])) : [] });
       });
-      return pairs.length;
     };
-    const same = m => m.birthday && m.gender && m.cls;
-    pass('auto', m => (m.full && m.gender && m.cls && m.birthday !== false ? 1 : 0)); // 登録用Excelで登録した園児は、氏名まで同じになる
-    pass('auto', m => (same(m) && m.name ? 1 : 0));
-    pass('auto', m => (same(m) && m.name === null ? 1 : 0));
-    // 違いが1つまでで、生年月日が合う（ほかに1つ以上合う）か、生年月日が分からなくても名・性別・クラスがそろって合う相手
-    const loose = m => {
-      const v = [m.birthday, m.gender, m.cls, m.name];
-      const hits = v.filter(x => x === true).length;
-      return v.filter(x => x === false).length <= 1 && hits >= (m.birthday ? 2 : 3) ? hits : 0;
-    };
-    while (pass('check', loose));
-    return rows.map(r => result.get(r.id));
+    pass('auto', q => q.full && q.gender && q.cls);
+    pass('check', q => q.full && (q.gender || q.cls));
+    // 名だけが合う場合。初回は全員をまとめて結び付けるので決めてよいが、2回目からは確認してもらう
+    const skipped = result.filter(m => m.state === 'skip');
+    skipped.forEach(m => { m.state = 'hold'; });
+    pass(first ? 'auto' : 'check', q => q.name && q.gender && q.cls);
+    result.filter(m => m.state === 'none').forEach(m => {
+      const options = free().filter(c => { const q = compareChild(m.row, c); return q.name && q.gender && q.cls; });
+      if (options.length > 1) Object.assign(m, { state: 'choose', options: options.map(c => c.child_id) });
+    });
+    pass('check', q => q.name && (q.gender || q.cls));
+    skipped.forEach(m => { m.state = 'skip'; });
+    return result;
   }
 
   /** 月の最後の日 */
   const lastDay = ym => new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5)), 0)).getUTCDate();
 
-  /** 対応表に無い在園児。[{ child, months, problem }]（months は記録がある月。problem は登録用Excelに入れられない理由） */
-  function unregisteredChildren(children, links, values, classes) {
+  /** わんぱくランチに未登録（対応表に無い）で、記録がある在園児。[{ child, months }]（months は古い順） */
+  function unregisteredChildren(children, links, values) {
     const linked = new Set(links.map(x => x.child_id));
-    const names = classes.map(kana);
-    return children.filter(c => !c.graduated && !linked.has(c.child_id)).map(c => ({
-      child: c,
-      months: Object.keys(values).filter(ym => values[ym][c.child_id]).sort(),
-      cls: classes[names.indexOf(kana(c.class))] || '',
-      problem: !/^\d{4}-\d{2}-\d{2}$/.test(c.birthday) ? '生年月日がありません' : names.indexOf(kana(c.class)) === -1 ? 'わんぱくランチに「' + (c.class || '（クラスなし）') + '」のクラスがありません' : '',
-    }));
+    return children.filter(c => !c.graduated && !linked.has(c.child_id))
+      .map(c => ({ child: c, months: Object.keys(values).filter(ym => values[ym][c.child_id]).sort() }))
+      .filter(x => x.months.length);
   }
 
-  /** 記入する園児と、記入できない園児を分ける。rows は対応表の行 */
-  function planLunchFill(rows, values, ym, range) {
-    const out = { fills: [], missing: [], partial: [], odd: [] };
+  /** 記入する内容と、記入できない園児を分ける。assign: 園児ID → child_id */
+  function planLunchFill(rows, assign, values, ym, day, range) {
+    const out = { fills: [], unlinked: [], missing: [], partial: [], odd: [] };
     const ok = (v, k) => v >= range[k][0] && v <= range[k][1];
     rows.forEach(row => {
-      const v = values[ym][row.child_id];
+      const cid = assign.get(row.id);
+      if (!cid) { out.unlinked.push(row); return; }
+      const v = values[ym][cid];
       if (!v) out.missing.push(row);
       else if (v[0] === null || v[1] === null) out.partial.push(row);
       else if (!ok(v[0], 'h') || !ok(v[1], 'w')) out.odd.push(row);
-      else out.fills.push({ row, h: Math.round(v[0] * 10) / 10, w: Math.round(v[1] * 100) / 100 });
+      else out.fills.push({ row, date: ym + '-' + String(day).padStart(2, '0'), h: Math.round(v[0] * 10) / 10, w: Math.round(v[1] * 100) / 100 });
     });
     return out;
   }
 </script>
 <script>
   // ==== 画面 ====
-  // サーバーから届くのは child_id / 氏名 / クラス / 生年月日 / 性別 / 身長 / 体重と、対応表・ひな形だけ。画面に出す文字はすべて textContent で入れる。
-  const FIELD = { birthday: '生年月日', gender: '性別', cls: 'クラス', name: '名前' };
-  let data = null, month = '', day = 0;
-  let added = [];               // この画面で新しく結び付けた child_id（初回の一括登録は除く）
-  let who = 'all';              // 記入する園児: all / added / child_id
-  let picked = new Set();       // 登録用Excelに入れる child_id
-  let reading = null;           // 読み込み中のExcel { measure, forms, rows, matches, assign, gone }
+  // サーバーから届くのは child_id / 氏名 / クラス / 生年月日 / 性別 / 身長 / 体重だけ。画面に出す文字はすべて textContent で入れる。
+  let data = null, file = null, fileName = '', matches = [], assign = new Map(), month = '', day = 0;
+  let fresh = [];     // このExcelで新しく結び付けた child_id（初回は除く）
+  let who = 'all';    // 記入する園児: all / fresh
 
   const $ = id => document.getElementById(id);
   function el(tag, text, cls) {
@@ -521,200 +327,82 @@
   const ymText = ym => Number(ym.slice(0, 4)) + '年' + Number(ym.slice(5)) + '月';
   const childOf = cid => data.children.find(c => c.child_id === cid);
   const childText = c => c.name + '（' + (c.class || 'クラスなし') + '）';
-  const ready = () => !!(data.forms.measure && data.links.length);
+  const linked = () => data.links.filter(x => x.child_id);
+  const CHOOSE = '?'; // 「選んでください」のまま
 
-  function download(bytes, name) {
-    const a = el('a');
-    a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.ms-excel' }));
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-  }
-  function renderAll() {
-    renderOut();
-    renderNew();
-    renderRead();
-  }
-
-  // ---- 身長・体重のExcel ----
-  function names(box, title, list) {
-    if (!list.length) return;
-    const d = el('details', null, 'warnings');
-    d.appendChild(el('summary', title + ' ' + list.length + ' 名'));
-    d.appendChild(el('div', list.join('、')));
-    box.appendChild(d);
-  }
-  const monthsText = months => (months.length ? '記録がある月: ' + months.map(ymText).join('、') : '記録はまだありません');
-  function renderOut() {
-    const box = $('outBox');
-    box.textContent = '';
-    box.classList.toggle('hidden', !ready());
-    if (!ready()) return;
-    box.appendChild(el('h2', '身長・体重のExcelを作る'));
-    if (!data.months.length) { box.appendChild(el('p', '入力シートに身長・体重の列がありません。', 'errors')); return; }
-    if (day > lastDay(month)) day = lastDay(month);
-    const again = fn => v => { fn(v); renderOut(); };
-    const rows = data.links.map(l => ({ id: l.lunch_id, child_id: l.child_id, no: l.no, name: l.name, cls: l.cls, child: childOf(l.child_id) }))
-      .filter(r => !r.child.graduated).map(r => Object.assign(r, { gender: r.child.gender }));
-    const fresh = added.filter(c => rows.some(r => r.child_id === c));
-    if (who === 'added' ? !fresh.length : who !== 'all' && !rows.some(r => r.child_id === who)) who = 'all';
-    const p = el('p', '月 ');
-    p.appendChild(selectOf(data.months.map(ym => [ym, ymText(ym)]), month, again(v => { month = v; })));
-    p.appendChild(document.createTextNode('　測定日 '));
-    p.appendChild(selectOf([...Array(lastDay(month)).keys()].map(i => [i + 1, (i + 1) + '日']), day, again(v => { day = Number(v); })));
-    p.appendChild(document.createTextNode('　園児 '));
-    p.appendChild(selectOf([['all', '全員']].concat(fresh.length ? [['added', '今回新しく結び付けた ' + fresh.length + ' 名だけ']] : [],
-      rows.map(r => [r.child_id, childText(r.child) + 'だけ'])), who, again(v => { who = v; })));
-    box.appendChild(p);
-
-    const classes = formClasses(fromBase64(data.forms.measure));
-    const lost = rows.filter(r => classes.indexOf(r.cls) === -1);
-    const targets = rows.filter(r => lost.indexOf(r) === -1 && (who === 'all' || (who === 'added' ? fresh.indexOf(r.child_id) !== -1 : r.child_id === who)));
-    const plan = planLunchFill(targets, data.values, month, data.range);
-    box.appendChild(el('p', plan.fills.length + ' 名分を記入します。', 'ok'));
-    const text = r => childText(r.child);
-    names(box, 'この月の記録がまだ無い園児', plan.missing.map(text));
-    names(box, '身長か体重の片方しか無い園児（記入しません）', plan.partial.map(text));
-    names(box, '値が大きすぎるか小さすぎる園児（記入しません）', plan.odd.map(text));
-    names(box, 'クラスの情報が古い園児（記入しません）', lost.map(text));
-    const moved = rows.filter(r => kana(r.cls) !== kana(r.child.class));
-    if (moved.length) {
-      box.appendChild(el('p', 'クラスが変わった園児が ' + moved.length + ' 名います。わんぱくランチでも進級・クラス替えをしてから、「身長体重リスト」を1回出力して、下で読み込んでください。', 'errors'));
-      names(box, 'クラスが変わった園児', moved.map(r => r.child.name + '（' + r.cls + ' → ' + (r.child.class || 'なし') + '）'));
-    }
-    const late = fresh.map(childOf).map(c => ({ c, months: data.months.filter(ym => data.values[ym][c.child_id]).reverse() })).filter(x => x.months.length > 1);
-    if (late.length) {
-      box.appendChild(el('p', '新しく結び付けた園児には、ほかの月の記録もあります。月を選び直し、園児を「今回新しく結び付けた園児だけ」にして作ると、その分も取り込めます。', 'warnings'));
-      const ul = el('ul');
-      late.forEach(x => ul.appendChild(el('li', childText(x.c) + '　' + monthsText(x.months))));
-      box.appendChild(ul);
-    }
-    const done = el('p', '', 'ok');
-    const b = button('Excelを作って保存する', 'primary', () => {
-      showError();
-      try {
-        const date = month + '-' + String(day).padStart(2, '0');
-        const name = 'わんぱくランチ_身長体重_' + ymText(month) + day + '日' + (who === 'all' ? '' : '_' + plan.fills.length + '名だけ') + '.xls';
-        download(makeMeasureXls(fromBase64(data.forms.measure), rows.filter(r => lost.indexOf(r) === -1), new Map(plan.fills.map(f => [f.row.id, f])), date), name);
-        done.textContent = '「' + name + '」を保存しました。わんぱくランチのバックアップを取ってから、外部ツールの「身長体重リストの取込み」でこのファイルを選んでください。';
-      } catch (e) { showError(e); }
-    });
-    b.disabled = !plan.fills.length;
-    const bp = el('p');
-    bp.appendChild(b);
-    box.appendChild(bp);
-    box.appendChild(done);
-  }
-
-  // ---- 新入園児の登録用Excel ----
-  function renderNew(doneText) {
-    const box = $('newBox');
-    box.textContent = '';
-    const list = ready() ? unregisteredChildren(data.children, data.links, data.values, data.forms.children ? formClasses(fromBase64(data.forms.children)) : []) : [];
-    box.classList.toggle('hidden', !list.length);
-    if (!list.length) return;
-    box.appendChild(el('h2', 'わんぱくランチに未登録の園児 ' + list.length + ' 名'));
-    if (!data.forms.children) { box.appendChild(el('p', '登録用のExcelを作るには、外部ツールの「登録用園児リスト」を1回だけ下で読み込んでください。', 'warnings')); }
-    const made = new Map(data.pending.map(p => [p.child_id, p.at]));
-    const t = el('table');
-    list.forEach(x => {
-      const c = x.child, tr = el('tr'), a = el('td'), label = el('label'), cb = el('input');
-      cb.type = 'checkbox';
-      cb.disabled = !data.forms.children || !!x.problem;
-      cb.checked = !cb.disabled && picked.has(c.child_id);
-      cb.addEventListener('change', () => { if (cb.checked) picked.add(c.child_id); else picked.delete(c.child_id); refresh(); });
-      label.appendChild(cb);
-      label.appendChild(document.createTextNode(' ' + childText(c)));
-      a.appendChild(label);
-      a.appendChild(el('div', (c.birthday || '生年月日なし') + '　' + (c.gender || '性別なし') + '　' + monthsText(x.months), 'sub'));
-      tr.appendChild(a);
-      const note = data.forms.children && x.problem ? x.problem : made.has(c.child_id) ? '登録用Excelを作成済み（' + made.get(c.child_id) + '）' : '';
-      tr.appendChild(el('td', note, 'warnings'));
-      t.appendChild(tr);
-    });
-    box.appendChild(t);
-    if (list.some(x => made.has(x.child.child_id))) {
-      box.appendChild(el('p', '作成済みの園児を取り込んだら、外部ツールで「身長体重リスト」を1回出力して、下で読み込んでください。もう一度取り込むと、二重に登録されるおそれがあります。', 'warnings'));
-    }
-    const chosen = () => list.filter(x => picked.has(x.child.child_id) && !x.problem);
-    const b = button('', 'primary', () => {
-      const kids = chosen();
-      showError();
-      try {
-        const name = 'わんぱくランチ_新入園児の登録_' + kids.length + '名.xls';
-        download(makeRegisterXls(fromBase64(data.forms.children), kids.map(x => ({ name: x.child.name, birthday: x.child.birthday, gender: x.child.gender, cls: x.cls }))), name);
-        b.disabled = true;
-        google.script.run
-          .withSuccessHandler(pending => {
-            data.pending = pending;
-            kids.forEach(x => picked.delete(x.child.child_id));
-            renderNew('「' + name + '」を保存しました。わんぱくランチのバックアップを取ってから、外部ツールの「園児リストの取込み」でこのファイルを選びます。');
-          })
-          .withFailureHandler(e => { showError(e); refresh(); })
-          .markLunchRegistering(kids.map(x => x.child.child_id));
-      } catch (e) { showError(e); }
-    });
-    function refresh() { const n = chosen().length; b.textContent = '登録用のExcelを作る（' + n + '名）'; b.disabled = !n; }
-    refresh();
-    const bp = el('p');
-    bp.appendChild(b);
-    box.appendChild(bp);
-    if (doneText) box.appendChild(el('p', doneText, 'ok'));
-  }
-
-  // ---- わんぱくランチのExcelの読み込み（初回・新入園児の登録後・進級やクラス替えの後だけ） ----
-  function renderRead() {
-    $('readBox').classList.remove('hidden');
-    $('readTitle').textContent = ready() ? 'わんぱくランチのExcelを読み込む（ふだんは不要）' : '最初の準備（1回だけ）';
-    $('readHint').textContent = ready()
-      ? '新入園児を登録したあとと、進級・クラス替えのあとだけ、全クラスの「身長体重リスト」を1回読み込みます。'
-      : '外部ツールの「登録用園児リストの作成」と「身長体重リストの作成」で全クラスのExcelを出力し、2つまとめて選んでください。次からは要りません。';
-  }
-
-  async function readFiles(files) {
+  async function readFile(f) {
     showError();
-    reading = null;
-    $('linkBox').textContent = '';
-    if (!files.length) return;
+    $('linkBox').classList.add('hidden');
+    $('outBox').classList.add('hidden');
+    file = null;
+    fresh = [];
+    who = 'all';
+    if (!f) return;
     try {
-      const found = {}, forms = {};
-      for (const f of files) {
-        const bytes = new Uint8Array(await f.arrayBuffer());
-        const parsed = parseLunchXls(bytes);
-        if (found[parsed.kind]) throw new Error('同じ種類のExcelが2つ選ばれています。');
-        found[parsed.kind] = parsed;
-        const old = data.forms[parsed.kind] ? formClasses(fromBase64(data.forms[parsed.kind])) : [];
-        // 一部のクラスだけのExcelなら、全クラス分のひな形を残す
-        if (old.every(c => parsed.classes.indexOf(c) !== -1) || (parsed.kind === 'measure' && parsed.classes.length >= old.length)) forms[parsed.kind] = toBase64(makeLunchForm(bytes, parsed.kind));
-      }
-      if (!found.measure && !data.forms.measure) throw new Error('「身長体重リスト」のExcelも一緒に選んでください。');
-      if (!found.children && !data.links.length) throw new Error('最初は「登録用園児リスト」のExcelも一緒に選んでください。生年月日で同じ園児を探します。');
-      const born = new Map((found.children ? found.children.rows : []).map(r => [r.id, r.birthday]));
-      const main = found.measure || found.children;
-      const rows = main.rows.map(r => Object.assign(r, { birthday: born.get(r.id) || '' }));
-      const have = new Set(rows.map(r => r.id));
-      // このExcelのクラスにいたはずなのに載っていない園児は、わんぱくランチからいなくなったとみなして外す
-      const gone = data.links.filter(l => main.classes.indexOf(l.cls) !== -1 && !have.has(l.lunch_id));
-      const links = data.links.filter(l => gone.indexOf(l) === -1);
-      const matches = matchLunchChildren(rows, data.children, links);
-      reading = { forms, rows, matches, gone, assign: new Map(matches.map(m => [m.row.id, m.child_id])) };
-      renderLink();
-    } catch (e) { reading = null; showError(e); }
+      file = parseLunchXls(new Uint8Array(await f.arrayBuffer()));
+      fileName = f.name;
+      startMatch();
+    } catch (e) { file = null; showError(e); }
   }
 
-  function chooser(m) {
-    const near = c => (kana(c.class) === kana(m.row.cls) ? 0 : 1);
-    const list = data.children.filter(c => !c.graduated || c.child_id === reading.assign.get(m.row.id)).sort((a, b) => near(a) - near(b));
-    return selectOf([['', '成長記録にいない（記入しない）']].concat(list.map(c => [c.child_id, childText(c)])), reading.assign.get(m.row.id),
-      v => { reading.assign.set(m.row.id, v); renderLinkFoot(); });
+  /** 決まらない園児がいなければ、確認を出さずに記録して先へ進む */
+  function startMatch() {
+    const first = !linked().length;
+    matches = matchLunchChildren(file.rows, data.children, data.links);
+    assign = new Map(matches.map(m => [m.row.id, m.state === 'choose' ? CHOOSE : m.child_id]));
+    if (first || matches.some(m => ['check', 'choose', 'none'].indexOf(m.state) !== -1)) renderLink();
+    else if (matches.some(m => m.state === 'auto')) save();
+    else renderOut();
+  }
+
+  function save(onError) {
+    const first = !linked().length;
+    const before = new Map(data.links.map(x => [x.lunch_id, x.child_id]));
+    const pairs = matches.map(m => ({ lunch_id: m.row.id, child_id: assign.get(m.row.id) })).filter(p => before.get(p.lunch_id) !== p.child_id);
+    const done = links => {
+      if (!first) {
+        const old = new Set(linked().map(x => x.child_id));
+        const added = links.map(x => x.child_id).filter(c => c && !old.has(c));
+        fresh = fresh.concat(added);
+      }
+      data.links = links;
+      matches = matchLunchChildren(file.rows, data.children, data.links);
+      $('linkBox').classList.add('hidden');
+      renderOut();
+    };
+    if (!pairs.length) { done(data.links); return; }
+    showError();
+    google.script.run
+      .withSuccessHandler(done)
+      .withFailureHandler(e => { showError(e); if (onError) onError(); })
+      .saveLunchLinks(pairs);
+  }
+
+  // ---- 園児の確認（初回と、決まらない園児がいるときだけ） ----
+  function chooser(m, redraw) {
+    const near = c => (m.options.indexOf(c.child_id) !== -1 ? 0 : kana(c.class) === kana(m.row.cls) ? 1 : 2);
+    const list = data.children.filter(c => !c.graduated || c.child_id === assign.get(m.row.id)).sort((a, b) => near(a) - near(b));
+    const items = (m.state === 'choose' ? [[CHOOSE, '選んでください']] : []).concat(list.map(c => [c.child_id, childText(c)]));
+    items.splice(m.state === 'choose' ? 1 + m.options.length : 0, 0, ['', '成長記録にいない（記入しない）']);
+    return selectOf(items, assign.get(m.row.id), v => {
+      assign.set(m.row.id, v);
+      // 同じ候補が残り2人だけなら、もう1人も決まる
+      if (m.options.length === 2 && m.options.indexOf(v) !== -1) {
+        const other = matches.find(x => x !== m && x.state === 'choose' && x.options.length === 2 && x.options.indexOf(v) !== -1);
+        if (other && assign.get(other.row.id) === CHOOSE) assign.set(other.row.id, m.options.find(c => c !== v));
+      }
+      redraw();
+    });
   }
   function reason(m) {
-    if (m.state === 'none') return '成長記録に見つかりません';
+    if (m.state === 'choose') return '同じクラスに同じ名の園児がいます';
+    if (m.state === 'none') return '成長記録に見つかりません。氏名の書き方を確認してください';
     const c = childOf(m.child_id);
-    if (!m.diff.length) return '生年月日がこのExcelに無いため';
-    return m.diff.map(k => FIELD[k] + 'が違います' + (k === 'name' ? '' : '（わんぱくランチ ' + (k === 'cls' ? m.row.cls : m.row[k]) + '、成長記録 ' + (k === 'cls' ? c.class : c[k]) + '）')).join('、');
+    return m.diff.map(k => ({
+      name: '氏名の書き方が違います',
+      gender: '性別が違います（わんぱくランチ ' + (m.row.gender || 'なし') + '、成長記録 ' + (c.gender || 'なし') + '）',
+      cls: 'クラスが違います（わんぱくランチ ' + m.row.cls + '、成長記録 ' + (c.class || 'なし') + '）',
+    })[k]).join('、');
   }
   function matchTable(list, heads, tail) {
     const t = el('table'), h = el('tr');
@@ -729,70 +417,134 @@
     });
     return t;
   }
-  function renderLink() {
-    const box = $('linkBox');
-    box.textContent = '';
-    const look = reading.matches.filter(m => m.state === 'check' || m.state === 'none');
-    const sure = reading.matches.filter(m => m.state === 'saved' || m.state === 'auto');
-    box.appendChild(el('p', sure.length + ' 名は同じ園児だと分かりました。' + (look.length ? '残りの ' + look.length + ' 名を確認してください。' : ''), look.length ? '' : 'ok'));
-    if (look.length) box.appendChild(matchTable(look, ['わんぱくランチ', '成長記録', '確認すること'], m => [chooser(m), el('span', reason(m), 'warnings')]));
+  /** 決まっている園児の一覧。開いたときに作り、1人ずつ直せる */
+  function sureList(title, list, redraw) {
     const det = el('details');
-    det.appendChild(el('summary', '分かった ' + sure.length + ' 名を見る・直す'));
+    det.appendChild(el('summary', title));
     det.addEventListener('toggle', () => {
       if (!det.open || det.childNodes.length > 1) return;
-      det.appendChild(matchTable(sure, ['わんぱくランチ', '成長記録', ''], m => {
-        const c = childOf(reading.assign.get(m.row.id));
-        const text = el('span', c ? childText(c) : '記入しない');
-        const b = button('直す', 'small', () => { text.replaceWith(chooser(m)); b.remove(); });
+      det.appendChild(matchTable(list, ['わんぱくランチ', '成長記録', ''], m => {
+        const c = childOf(assign.get(m.row.id));
+        const text = el('span', c ? childText(c) : '成長記録にいない（記入しない）');
+        const b = button('直す', 'small', () => { text.replaceWith(chooser(m, redraw)); b.remove(); });
         return [text, b];
       }));
     });
-    box.appendChild(det);
-    names(box, 'このExcelにいないので、対応表から外す園児', reading.gone.map(l => childText(childOf(l.child_id))));
-    const foot = el('p');
-    foot.id = 'linkFoot';
-    box.appendChild(foot);
-    renderLinkFoot();
+    return det;
   }
-  function renderLinkFoot() {
-    const foot = $('linkFoot');
-    foot.textContent = '';
-    const ids = [...reading.assign.values()].filter(Boolean);
+  function twiceError() {
+    const ids = [...assign.values()].filter(v => v && v !== CHOOSE);
     const twice = ids.find((c, i) => ids.indexOf(c) !== i);
-    if (twice) { foot.appendChild(el('span', childText(childOf(twice)) + ' が2人に選ばれています。どちらかを直してください。', 'errors')); return; }
-    const b = button('この内容で保存する', 'primary', () => {
-      b.disabled = true;
-      b.textContent = '保存中…';
+    return twice ? childText(childOf(twice)) + ' が2人に選ばれています。どちらかを直してください。' : '';
+  }
+  function renderLink() {
+    const box = $('linkBox');
+    box.textContent = '';
+    box.classList.remove('hidden');
+    $('outBox').classList.add('hidden');
+    const look = matches.filter(m => ['check', 'choose', 'none'].indexOf(m.state) !== -1);
+    const sure = matches.filter(m => m.state === 'saved' || m.state === 'auto');
+    box.appendChild(el('h2', '同じ園児か確認する'));
+    box.appendChild(el('p', sure.length + ' 名は同じ園児だと分かりました。' + (look.length ? '残りの ' + look.length + ' 名を選んでください。' : '') + '一度保存すると、次からは確認しません。'));
+    const foot = el('p'), tableAt = el('div');
+    const drawTable = () => {
+      tableAt.textContent = '';
+      if (look.length) tableAt.appendChild(matchTable(look, ['わんぱくランチ', '成長記録', '確認すること'], m => [chooser(m, () => { drawTable(); drawFoot(); }), el('span', reason(m), 'warnings')]));
+    };
+    const drawFoot = () => {
+      foot.textContent = '';
+      const error = twiceError(), rest = [...assign.values()].filter(v => v === CHOOSE).length;
+      if (error) { foot.appendChild(el('span', error, 'errors')); return; }
+      const b = button(rest ? 'あと ' + rest + ' 名を選んでください' : '保存して進む', 'primary', () => { b.disabled = true; b.textContent = '保存中…'; save(drawFoot); });
+      b.disabled = !!rest;
+      foot.appendChild(b);
+    };
+    drawTable();
+    drawFoot();
+    box.appendChild(tableAt);
+    box.appendChild(sureList('分かった ' + sure.length + ' 名を見る・直す', sure, drawFoot));
+    box.appendChild(foot);
+  }
+
+  // ---- 記入して保存 ----
+  function names(box, title, list) {
+    if (!list.length) return;
+    const d = el('details', null, 'warnings');
+    d.appendChild(el('summary', title + ' ' + list.length + ' 名'));
+    d.appendChild(el('div', list.join('、')));
+    box.appendChild(d);
+  }
+  function monthList(box, title, list) {
+    box.appendChild(el('p', title, 'warnings'));
+    const ul = el('ul');
+    list.forEach(x => ul.appendChild(el('li', childText(x.child) + '　記録がある月: ' + x.months.map(ymText).join('、'))));
+    box.appendChild(ul);
+  }
+  function renderOut() {
+    const box = $('outBox');
+    box.textContent = '';
+    box.classList.remove('hidden');
+    assign = new Map(matches.map(m => [m.row.id, m.child_id]));
+    box.appendChild(el('h2', '身長・体重を記入する'));
+    if (!data.months.length) { box.appendChild(el('p', '入力シートに身長・体重の列がありません。', 'errors')); return; }
+    if (day > lastDay(month)) day = lastDay(month);
+    const again = fn => v => { fn(v); renderOut(); };
+    const p = el('p', '月 ');
+    p.appendChild(selectOf(data.months.map(ym => [ym, ymText(ym)]), month, again(v => { month = v; })));
+    p.appendChild(document.createTextNode('　測定日 '));
+    p.appendChild(selectOf([...Array(lastDay(month)).keys()].map(i => [i + 1, (i + 1) + '日']), day, again(v => { day = Number(v); })));
+    if (fresh.length) {
+      p.appendChild(document.createTextNode('　園児 '));
+      p.appendChild(selectOf([['all', '全員'], ['fresh', '新しい園児だけ（' + fresh.length + '名）']], who, again(v => { who = v; })));
+    }
+    box.appendChild(p);
+
+    const targets = who === 'all' ? file.rows : file.rows.filter(r => fresh.indexOf(assign.get(r.id)) !== -1);
+    const plan = planLunchFill(targets, assign, data.values, month, day, data.range);
+    box.appendChild(el('p', plan.fills.length + ' 名分を記入します。', 'ok'));
+    const done = el('p', '', 'ok');
+    const b = button('記入したExcelを保存する', 'primary', () => {
       showError();
-      const now = reading;
-      google.script.run
-        .withSuccessHandler(res => {
-          const before = new Set(data.links.map(x => x.child_id));
-          if (before.size) added = added.concat(res.links.map(x => x.child_id).filter(c => !before.has(c)));
-          added = added.filter((c, i) => added.indexOf(c) === i && res.links.some(x => x.child_id === c));
-          Object.assign(data, { links: res.links, pending: res.pending, forms: Object.assign({}, data.forms, now.forms) });
-          reading = null;
-          $('file').value = '';
-          $('linkBox').textContent = '';
-          resetPicked();
-          renderAll();
-          $('linkBox').appendChild(el('p', '保存しました。', 'ok'));
-          window.scrollTo(0, 0);
-        })
-        .withFailureHandler(e => { showError(e); renderLinkFoot(); })
-        .saveLunchLinks(now.rows.map(r => ({ lunch_id: r.id, child_id: now.assign.get(r.id), cls: r.cls, no: r.no, name: r.name }))
-          .concat(now.gone.map(l => ({ lunch_id: l.lunch_id, child_id: '' }))), now.forms);
+      try {
+        const out = fillLunchXls(file, plan.fills);
+        const a = el('a');
+        a.href = URL.createObjectURL(new Blob([out], { type: 'application/vnd.ms-excel' }));
+        a.download = fileName.replace(/\.xls$/i, '') + '_' + Number(month.slice(5)) + '月' + day + '日' + (who === 'all' ? '' : '_新しい園児だけ') + '_記入済み.xls';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+        done.textContent = '「' + a.download + '」を保存しました。わんぱくランチのバックアップを取ってから、外部ツールの「身長体重リストの取込み」でこのファイルを選んでください。';
+      } catch (e) { showError(e); }
     });
-    foot.appendChild(b);
+    b.disabled = !plan.fills.length;
+    const bp = el('p');
+    bp.appendChild(b);
+    box.appendChild(bp);
+    box.appendChild(done);
+
+    const late = fresh.map(c => ({ child: childOf(c), months: data.months.filter(ym => data.values[ym][c]).reverse() })).filter(x => x.months.length > 1);
+    if (late.length) monthList(box, '新しい園児には、前の月の記録もあります。月を選び直し、「新しい園児だけ」で保存すると、その分も取り込めます。', late);
+    const rowText = r => r.name + '（' + r.cls + '）';
+    names(box, 'この月の記録がまだ無い園児', plan.missing.map(rowText));
+    names(box, '身長か体重の片方しか無い園児（記入しません）', plan.partial.map(rowText));
+    names(box, '値が大きすぎるか小さすぎる園児（記入しません）', plan.odd.map(rowText));
+    names(box, '成長記録にいない園児（記入しません）', plan.unlinked.map(rowText));
+    const waiting = unregisteredChildren(data.children, data.links, data.values);
+    if (waiting.length) monthList(box, 'わんぱくランチに未登録の園児 ' + waiting.length + ' 名。わんぱくランチに同じ氏名で登録してから「身長体重リスト」を出力すると、自動で入ります。', waiting);
+
+    // あとから間違いに気づいたとき用
+    const foot = el('p');
+    const fix = sureList('園児の組み合わせを見る・直す', matches, () => {
+      foot.textContent = '';
+      const error = twiceError();
+      foot.appendChild(error ? el('span', error, 'errors') : button('直した内容を保存する', '', () => save()));
+    });
+    box.appendChild(fix);
+    box.appendChild(foot);
   }
 
-  /** 登録用Excelをまだ作っていない園児を、最初から選んでおく */
-  function resetPicked() {
-    const made = new Set(data.pending.map(p => p.child_id));
-    picked = new Set(data.children.map(c => c.child_id).filter(c => !made.has(c)));
-  }
-
-  $('file').addEventListener('change', e => readFiles([...e.target.files]));
+  $('file').addEventListener('change', e => readFile(e.target.files[0]));
   $('closeBtn').addEventListener('click', () => google.script.host.close());
   google.script.run
     .withSuccessHandler(res => {
@@ -800,11 +552,10 @@
       day = data.day;
       // 今月の記録がまだ無ければ、記録のある最後の月を選んでおく
       month = data.months.find(ym => Object.keys(data.values[ym]).length) || data.months[0] || '';
-      $('loading').remove();
-      resetPicked();
-      renderAll();
+      $('file').disabled = false;
+      $('fileHint').textContent = '外部ツールの「身長体重リストの作成」で、全クラス分を出力したExcelです。日付は何日でもかまいません。';
     })
-    .withFailureHandler(e => { $('loading').remove(); showError(e); })
+    .withFailureHandler(e => { $('fileHint').textContent = ''; showError(e); })
     .getLunchExportData();
 </script>
 </body>

@@ -12,8 +12,7 @@ function makeXls(sheets, opts = {}) {
   const sst = s => { if (!index.has(s)) { index.set(s, strings.length); strings.push(s); } return index.get(s); };
   const bof = t => rec(0x809, Buffer.concat([u16(0x600, t, 0, 0), u32(0, 0)]));
   const bodies = sheets.map(sh => {
-    const out = [bof(0x10), rec(0x55, u16(8)), rec(0x200, Buffer.concat([u32(0, sh.rows.length), u16(0, 13, 0)]))];
-    sh.rows.forEach((row, r) => out.push(rec(0x208, u16(r, 0, row.length, 270, 0, 0, 0x100, 15))));
+    const out = [bof(0x10)];
     sh.rows.forEach((row, r) => {
       for (let c = 0; c < row.length; c++) {
         const v = row[c];
@@ -75,16 +74,12 @@ function makeXls(sheets, opts = {}) {
   return new Uint8Array(Buffer.concat([h, u32(...fat), dir, ...body]));
 }
 
-/** kids: [{ id, name, gender, birthday, cls }] */
+/** kids: [{ id, name, gender, cls }] */
 const byClass = kids => [...new Set(kids.map(k => k.cls))].map(cls => [cls, kids.filter(k => k.cls === cls)]);
 const info = kind => ({ name: '出力情報', rows: [['施設ID', 1], ['施設名', 'テスト園'], ['出力日'], ['形式', kind]] });
-const childrenXls = (kids, opts) => makeXls([info('園児'), ...byClass(kids).map(([cls, list], i) => ({ name: cls, rows: [
-  [50 + i, '', '園児入力シート', '', 'クラス名', cls], [], [],
-  ['園児ID', '園児コード', '出席番号', '氏名', 'ふりがな', '生年月日', '性別'],
-  ...list.map((k, j) => [Number(k.id), String(k.id - 34), j + 1, k.name, '', serial(k.birthday), k.gender])] }))], opts);
 const measureXls = (kids, opts = {}) => makeXls([info('対応'), ...byClass(kids).map(([cls, list], i) => ({ name: cls, rows: [
   [50 + i, '身長体重入力シート', '', '', 'クラス名', cls], [], [],
   ['園児ID', '出席番号', '氏名', '性別', '日付', '身長', '体重', '状況'],
   ...list.map((k, j) => [Number(k.id), j + 1, k.name, k.gender, serial('2026-12-24'), 0, 0])] }))], opts);
 
-module.exports = { makeXls, childrenXls, measureXls };
+module.exports = { makeXls, measureXls };
