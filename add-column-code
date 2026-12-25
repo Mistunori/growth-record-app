@@ -54,6 +54,7 @@ function onOpen() {
   // 上のバーに入りきらなくなるため、メニューは1つにまとめて、種類ごとに中で分ける
   ui.createMenu('📏 成長記録')
     .addItem('毎月の作業', 'openMonthlyDialog')
+    .addItem('発育の見守りリスト', 'openGrowthWatchDialog')
     .addSeparator()
     .addSubMenu(manage)
     .addSubMenu(enroll)

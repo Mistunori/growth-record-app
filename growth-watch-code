@@ -1,0 +1,268 @@
+/**
+ * growth-watch-code.gs
+ * 発育の見守りリスト（📏 成長記録 → 発育の見守りリスト）
+ *
+ * - 在園児のうち「帯から外れている子」「外れそうな子」「園で指定した子」を出し、内科検診で先生に見せる紙（1人1枚のA4）を印刷する。
+ *   先生に見てもらうきっかけにするもので、診断はしない。入力ミスを探す「身長・体重チェック」とは基準が違う。
+ * - 書き込むのは「発育見守り_園の指定」だけ（園の指定とメモ。初めて保存するときに作る）。入力シート・ログ・園児マスターには書き込まない。
+ * - 数値は保護者画面と同じ「ログ_縦持ち」から読む。入力したあとは、先に「保護者ページに反映する」（縦持ちログ更新）が必要。
+ * - 公開関数（末尾 _ なし）はすべて冒頭で requireAdmin_() を通す。画面には token・parent_url・QRコードURL を送らない。
+ * - 3%・50%・97% は保護者画面と同じ GROWTH_REF・AGE_NODES（main-code）を使う。
+ * - graduate-print-code・measure-check-code・monthly-code の関数も使う。
+ */
+
+/************ 基準（ここを直せば判定が変わる） ************/
+const GROWTH_WATCH_RULES = {
+  trendMonths: 6,  // 動きを見る期間（月）
+  minSpan: 4,      // 動きを見るのに必要な、最初と最後の記録の間隔（月）
+  minPoints: 4,    // 同じく、必要な記録の数
+  aheadMonths: 3,  // 今の動きをこの月数だけ先へ延ばして、帯の外に出るか見る
+  crossLines: 2,   // trendMonths の間に、基準の線を何本またいだら知らせるか
+  trendMaxAge: 75, // 動きを見る月齢の上限。基準の値は 75〜78か月が同じなので、その間は伸びただけで上がったように見えてしまう
+};
+
+/************ 設定 ************/
+const SHEET_GROWTH_WATCH = '発育見守り_園の指定'; // 氏名は残さない。卒園児の記録を削除すると、この行も消える
+const GROWTH_WATCH_HEADERS = ['child_id', '指定', 'メモ', '更新日時'];
+const GROWTH_WATCH_FLAG = '指定';
+const GROWTH_WATCH_MEMO_MAX = 75; // 紙の2行に収まる文字数
+
+// 基準の線のうち GROWTH_REF に無い4本。並びは AGE_NODES と同じ（最後の 78か月は 75か月と同じ値）。
+// 出典: こども家庭庁 令和5年「乳幼児身体発育調査」のパーセンタイル値
+const GROWTH_WATCH_LINES = {
+  male: {
+    height: { p10: [46.7,50.7,52.7,56.4,59.4,61.7,63.3,64.7,65.9,66.9,68,69,69.9,73.2,78.5,82.3,86.3,89.9,93.2,96.4,99.6,102.8,105.8,108.8],
+      p25: [48.1,52,54.1,57.7,60.8,63.1,64.7,66.1,67.3,68.4,69.4,70.5,71.4,74.8,80.2,84.2,88.3,92,95.4,98.7,102,105.2,108.4,111.5],
+      p75: [50.7,54.7,56.8,60.5,63.6,66,67.7,69.1,70.3,71.5,72.6,73.6,74.7,78.2,84,88.3,92.7,96.6,100.3,103.9,107.4,110.9,114.3,117.6],
+      p90: [51.7,55.8,57.9,61.7,64.8,67.2,68.9,70.3,71.6,72.8,73.9,75,76.1,79.7,85.6,90.1,94.6,98.7,102.5,106.2,109.9,113.5,117,120.4] },
+    weight: { p10: [2.58,3.53,4.09,4.98,5.65,6.16,6.56,6.88,7.14,7.35,7.54,7.71,7.88,8.48,9.53,10.5,11.36,12.12,12.87,13.66,14.5,15.38,16.3,17.25],
+      p25: [2.8,3.82,4.43,5.37,6.08,6.62,7.04,7.37,7.63,7.86,8.05,8.24,8.41,9.04,10.15,11.18,12.09,12.91,13.72,14.56,15.45,16.39,17.37,18.37],
+      p75: [3.32,4.47,5.16,6.23,7.02,7.62,8.08,8.45,8.74,8.99,9.2,9.4,9.59,10.29,11.55,12.75,13.83,14.81,15.8,16.83,17.94,19.12,20.36,21.64],
+      p90: [3.56,4.76,5.49,6.6,7.43,8.06,8.55,8.93,9.24,9.49,9.72,9.93,10.13,10.86,12.19,13.48,14.65,15.74,16.84,18.01,19.27,20.63,22.08,23.62] },
+  },
+  female: {
+    height: { p10: [46,49.9,51.9,55.2,57.9,60,61.8,63.3,64.6,65.8,66.8,67.7,68.7,72,77.4,81.3,85.4,88.8,92.1,95.5,98.8,102.1,105.1,108.1],
+      p25: [47.4,51.1,53.1,56.5,59.2,61.4,63.2,64.7,66.1,67.2,68.3,69.3,70.2,73.6,79.1,83.2,87.4,90.9,94.3,97.8,101.3,104.6,107.8,110.9],
+      p75: [50,53.7,55.8,59.2,62,64.2,66.1,67.8,69.1,70.4,71.5,72.5,73.5,77,82.9,87.2,91.7,95.6,99.2,103,106.8,110.4,113.9,117.3],
+      p90: [51.1,54.7,56.9,60.4,63.2,65.5,67.4,69,70.5,71.7,72.8,73.9,74.9,78.5,84.6,89.1,93.7,97.6,101.4,105.4,109.3,113.1,116.7,120.2] },
+    weight: { p10: [2.46,3.32,3.81,4.61,5.27,5.79,6.2,6.53,6.78,6.99,7.16,7.32,7.46,7.98,9.04,10.11,11.09,11.85,12.53,13.28,14.07,14.88,15.72,16.58],
+      p25: [2.7,3.6,4.11,4.95,5.64,6.19,6.63,6.97,7.24,7.46,7.64,7.8,7.96,8.51,9.62,10.74,11.77,12.59,13.31,14.14,15.01,15.91,16.85,17.85],
+      p75: [3.21,4.21,4.77,5.71,6.48,7.1,7.59,7.97,8.28,8.53,8.75,8.94,9.12,9.76,11.03,12.31,13.5,14.46,15.37,16.44,17.6,18.8,20.13,21.63],
+      p90: [3.44,4.48,5.07,6.06,6.86,7.51,8.03,8.44,8.76,9.03,9.26,9.47,9.66,10.36,11.71,13.1,14.39,15.43,16.46,17.69,19.05,20.48,22.1,24] },
+  },
+};
+const GROWTH_WATCH_PERCENTS = [3, 10, 25, 50, 75, 90, 97];
+// 各線の位置を、中央値を 0 とした目盛り（標準正規分布の値）で表したもの
+const GROWTH_WATCH_Z = [-1.881, -1.282, -0.674, 0, 0.674, 1.282, 1.881];
+
+/************ 画面 ************/
+function openGrowthWatchDialog() {
+  requireAdmin_();
+  const html = HtmlService.createTemplateFromFile('growth-watch-dialog').evaluate().setWidth(940).setHeight(720);
+  SpreadsheetApp.getUi().showModalDialog(html, '発育の見守りリスト');
+}
+
+/**
+ * 画面に出す内容。何も書き込まない。
+ * children: リストに載る園児だけ。kind は 'out'（外れている）/ 'soon'（外れそう）/ 'flag'（園の指定だけ）
+ * others: 載らない在園児（指定する園児を選ぶ欄に使う）
+ */
+function getGrowthWatch() {
+  requireAdmin_();
+  const log = readGradPrintLog_();
+  const marks = readGrowthWatchMarks_();
+  const active = uniqueMasterRows_().filter(r => !r.graduated);
+  const children = [], others = [];
+  const unjudged = []; // 標準と比べられない園児
+  let newest = '';
+  sortByInputOrder_(active, scanInputSheets_(getInputSheets_()).rows).forEach(r => {
+    const mark = marks.get(r.cid) || { flag: false, memo: '' };
+    const c = buildGrowthWatchChild_(r, log.get(r.cid) || [], mark);
+    if (c.last && c.last > newest) newest = c.last;
+    if (c.unjudged) unjudged.push({ name: c.name, class: c.class, reason: c.unjudged });
+    if (c.kind) children.push(c);
+    else others.push({ cid: c.cid, name: c.name, class: c.class, memo: c.memo });
+  });
+  const iso = PropertiesService.getScriptProperties().getProperty(LOG_UPDATED_AT_PROP);
+  return {
+    total: active.length,
+    newest,
+    updatedAt: iso ? Utilities.formatDate(new Date(iso), 'JST', 'M月d日 H:mm') : '',
+    memoMax: GROWTH_WATCH_MEMO_MAX,
+    children, others, unjudged,
+    refs: { male: growthWatchRef_('male'), female: growthWatchRef_('female') },
+  };
+}
+
+/** 園の指定とメモを保存する。指定が無くメモも空なら、その園児の行を空にする */
+function saveGrowthWatchMark(cid, flag, memo) {
+  requireAdmin_();
+  const id = isBlankValue_(cid) ? '' : normalizeId_(cid);
+  const text = String(memo == null ? '' : memo).replace(/\s+/g, ' ').trim();
+  if (text.length > GROWTH_WATCH_MEMO_MAX) throw new Error(`メモは ${GROWTH_WATCH_MEMO_MAX} 文字までです。`);
+  if (/^[=+\-@']/.test(text)) throw new Error('メモの先頭に記号は使えません。'); // シートで数式として扱われるため
+  withDocumentLock_(() => {
+    if (!id || !uniqueMasterRows_().some(r => r.cid === id && !r.graduated)) throw new Error('園児が見つかりません。画面を開き直してください。');
+    writeGrowthWatchMark_(id, flag === true, text);
+  });
+  return getGrowthWatch();
+}
+
+/************ 判定 ************/
+function buildGrowthWatchChild_(row, records, mark) {
+  const base = buildGradPrintChild_(row, records, [], new Map());
+  const notes = [];
+  // けたの違う値が1つあるとグラフが読めなくなるので、ありえない値は除いて、除いたことを画面に出す
+  const clean = (p, k) => {
+    const [lo, hi] = MEASURE_RULES.range[k];
+    if (p[k] === null || (p[k] >= lo && p[k] <= hi)) return p[k];
+    notes.push(`${growthWatchYm_(p.ym)}の${MEASURE_LABEL[k]} ${p[k]}${MEASURE_UNIT[k]} は、ありえない値なので除きました。入力シートを確認してください`);
+    return null;
+  };
+  const points = base.points.map(p => ({ ym: p.ym, age: p.age, h: clean(p, 'h'), w: clean(p, 'w') })).filter(p => p.h !== null || p.w !== null);
+  const byAge = points.length > 0 && points[0].age !== null;
+  const newest = points.length ? points[points.length - 1] : null;
+  const unjudged = !points.length ? '記録がありません'
+    : !byAge ? '生年月日が読めないか、生まれる前の記録があります'
+    : !row.gender ? '性別が入っていません'
+    : newest.age > GRAD_PRINT_REF_MAX_AGE ? '6歳6か月を過ぎ、標準の値がありません' : '';
+
+  const out = [], soon = [], gauge = {};
+  ['h', 'w'].forEach(k => {
+    const j = byAge && row.gender ? judgeGrowth_(points, k, row.gender) : null;
+    if (!j) return;
+    out.push(...j.out);
+    soon.push(...j.soon);
+    gauge[k] = j.gauge;
+  });
+  return {
+    cid: row.cid, name: base.name, class: row.cls, gender: row.gender, birthday: base.birthday,
+    points, byAge, last: newest ? newest.ym : '',
+    kind: out.length ? 'out' : soon.length ? 'soon' : mark.flag ? 'flag' : '',
+    why: out.concat(soon), gauge, notes, unjudged, flag: mark.flag, memo: mark.memo,
+  };
+}
+
+/** 1項目の判定。いちばん新しい記録が標準の値のある月齢を過ぎていたら null（古い記録では判定しない） */
+function judgeGrowth_(points, k, gender) {
+  const own = points.filter(p => p[k] !== null);
+  if (!own.length || own[own.length - 1].age > GRAD_PRINT_REF_MAX_AGE) return null;
+  const metric = k === 'h' ? 'height' : 'weight', label = MEASURE_LABEL[k], unit = MEASURE_UNIT[k];
+  const list = own.map(p => ({ ym: p.ym, age: p.age, v: p[k], z: growthWatchZ_(gender, metric, p.age, p[k]) }));
+  const cur = list[list.length - 1];
+  const ago = p => cur.age - p.age;
+  const band = age => { const l = growthWatchLines_(gender, metric, age); return { lo: round1_(l[0]), hi: round1_(l[l.length - 1]) }; };
+  const ref = band(cur.age);
+  const before = list.find(p => ago(p) === GROWTH_WATCH_RULES.trendMonths);
+  const res = { out: [], soon: [], gauge: { now: cur.z, before: before ? before.z : null } };
+  const when = cur.ym === points[points.length - 1].ym ? '' : `（${growthWatchYm_(cur.ym)}の記録）`;
+
+  const side = p => { // 帯の下なら -1、上なら 1、中なら 0
+    const r = band(p.age);
+    return p.v < r.lo ? -1 : p.v > r.hi ? 1 : 0;
+  };
+  const s = side(cur);
+  if (s) {
+    let i = list.length - 1;
+    while (i > 0 && side(list[i - 1]) === s) i--;
+    const n = ago(list[i]);
+    const since = !n ? '' : `（${n < 12 ? n + 'か月' : Math.floor(n / 12) + '年' + (n % 12 ? n % 12 + 'か月' : '')}前から）`;
+    const gap = round1_(Math.abs(cur.v - (s < 0 ? ref.lo : ref.hi))).toFixed(1);
+    res.out.push(`${label}が${s < 0 ? 3 : 97}%の線より${gap}${unit}${s < 0 ? '下' : '上'}です${since}${when}`);
+    return res;
+  }
+
+  const recent = list.filter(p => ago(p) <= GROWTH_WATCH_RULES.trendMonths);
+  const span = ago(recent[0]);
+  if (cur.age > GROWTH_WATCH_RULES.trendMaxAge || span < GROWTH_WATCH_RULES.minSpan || recent.length < GROWTH_WATCH_RULES.minPoints) return res;
+
+  // ① 直近の動き（最小二乗の傾き）を先へ延ばすと、帯の外に出る
+  const mean = f => recent.reduce((t, p) => t + f(p), 0) / recent.length;
+  const ma = mean(p => p.age), mz = mean(p => p.z);
+  const slope = mean(p => (p.age - ma) * (p.z - mz)) / mean(p => (p.age - ma) ** 2);
+  const ahead = cur.z + slope * GROWTH_WATCH_RULES.aheadMonths;
+  const edge = GROWTH_WATCH_Z[GROWTH_WATCH_Z.length - 1];
+  if (Math.abs(ahead) > edge && ahead * slope > 0) {
+    const gap = round1_(Math.abs(cur.v - (ahead < 0 ? ref.lo : ref.hi)));
+    res.soon.push(`${label}が${ahead < 0 ? 3 : 97}%の線に近づいています（${gap ? `あと${gap.toFixed(1)}${unit}` : 'ほぼ線の上'}）${when}`);
+  }
+  // ② 基準の線を何本もまたいだ
+  const lo = Math.min(recent[0].z, cur.z), hi = Math.max(recent[0].z, cur.z);
+  const crossed = GROWTH_WATCH_PERCENTS.filter((p, i) => GROWTH_WATCH_Z[i] > lo && GROWTH_WATCH_Z[i] < hi);
+  if (crossed.length >= GROWTH_WATCH_RULES.crossLines) {
+    const down = cur.z < recent[0].z;
+    res.soon.push(`${label}が${span}か月で、${(down ? crossed.reverse() : crossed).map(p => p + '%').join('と')}の線を${down ? '下' : '上'}へまたぎました${when}`);
+  }
+  return res;
+}
+
+/** AGE_NODES の n 番目にある7本の線の値（3・10・25・50・75・90・97%） */
+function growthWatchNode_(gender, metric, n) {
+  const ref = GROWTH_REF[gender][metric], i = AGE_NODES[n][1];
+  const mid = GROWTH_WATCH_LINES[gender][metric], m = Math.min(n, mid.p10.length - 1);
+  return [ref.p3[i], mid.p10[m], mid.p25[m], ref.p50[i], mid.p75[m], mid.p90[m], ref.p97[i]];
+}
+
+/** その月齢の7本の線の値。間の月齢は直線でつなぐ。標準の値が無い月齢は null */
+function growthWatchLines_(gender, metric, age) {
+  const ages = AGE_NODES.map(([a]) => a);
+  if (age < 0 || age > ages[ages.length - 1]) return null;
+  const n = Math.max(1, ages.findIndex(a => a >= age));
+  const f = (age - ages[n - 1]) / (ages[n] - ages[n - 1]);
+  const from = growthWatchNode_(gender, metric, n - 1), to = growthWatchNode_(gender, metric, n);
+  return from.map((v, i) => v + (to[i] - v) * f);
+}
+
+/** グラフに描く帯。[{ a: 月齢, p3, p50, p97 }] */
+function growthWatchRef_(gender) {
+  const list = metric => AGE_NODES.map(([a], n) => { const l = growthWatchNode_(gender, metric, n); return { a, p3: l[0], p50: l[3], p97: l[6] }; });
+  return { h: list('height'), w: list('weight') };
+}
+
+/** 値が7本の線のどこにいるかを GROWTH_WATCH_Z の目盛りで返す。線と線の間は直線でつなぎ、帯の外は端の間隔のまま延ばす */
+function growthWatchZ_(gender, metric, age, value) {
+  const lines = growthWatchLines_(gender, metric, age);
+  if (!lines) return null;
+  let i = 0;
+  while (i < lines.length - 2 && value > lines[i + 1]) i++;
+  return GROWTH_WATCH_Z[i] + (value - lines[i]) / (lines[i + 1] - lines[i]) * (GROWTH_WATCH_Z[i + 1] - GROWTH_WATCH_Z[i]);
+}
+
+function growthWatchYm_(ym) { return `${Number(ym.slice(0, 4))}年${Number(ym.slice(5))}月`; }
+
+/************ 園の指定とメモ ************/
+/** child_id → { flag, memo }。同じ園児の行が2つあれば先の行を使う */
+function readGrowthWatchMarks_() {
+  const map = new Map();
+  const sh = getSS_().getSheetByName(SHEET_GROWTH_WATCH);
+  if (!sh || sh.getLastRow() < 2) return map;
+  sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues().forEach(([c, f, m]) => {
+    if (isBlankValue_(c)) return;
+    const cid = normalizeId_(c);
+    if (!map.has(cid)) map.set(cid, { flag: String(f).trim() === GROWTH_WATCH_FLAG, memo: String(m == null ? '' : m).trim() });
+  });
+  return map;
+}
+
+/** その園児の行だけを書き換える。無ければ下に足す。ロック内で呼ぶこと */
+function writeGrowthWatchMark_(cid, flag, memo) {
+  const ss = getSS_();
+  const width = GROWTH_WATCH_HEADERS.length;
+  const keep = flag || memo !== '';
+  let sh = ss.getSheetByName(SHEET_GROWTH_WATCH);
+  if (!sh && !keep) return;
+  if (!sh) sh = ss.insertSheet(SHEET_GROWTH_WATCH);
+  if (sh.getLastRow() < 1) { sh.getRange(1, 1, 1, width).setValues([GROWTH_WATCH_HEADERS]); sh.setFrozenRows(1); }
+  const last = sh.getLastRow();
+  const own = last < 2 ? [] : sh.getRange(2, 1, last - 1, 1).getValues()
+    .map(([v], i) => (!isBlankValue_(v) && normalizeId_(v) === cid ? i + 2 : 0)).filter(Boolean);
+  own.slice(keep ? 1 : 0).forEach(rowNum => sh.getRange(rowNum, 1, 1, width).clearContent());
+  if (keep) {
+    const rowNum = own[0] || last + 1;
+    if (rowNum > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 1);
+    const range = sh.getRange(rowNum, 1, 1, width);
+    range.setNumberFormat('@');
+    range.setValues([[cid, flag ? GROWTH_WATCH_FLAG : '', memo, Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd HH:mm')]]);
+  }
+  SpreadsheetApp.flush();
+}
