@@ -14,6 +14,7 @@ const SHEET_LOG = 'ログ_縦持ち';
 
 const WEBAPP_URL_PROP = 'WEBAPP_URL';
 const LOG_UPDATED_AT_PROP = 'LOG_UPDATED_AT';
+const LOG_UPDATED_TIMES_PROP = 'LOG_UPDATED_TIMES'; // 今月の更新回数（YYYY-MM:回数）
 
 // 管理者メールアドレス（カンマ区切り）。未設定ならスプレッドシートのオーナーのみ管理者
 const ADMIN_EMAILS_PROP = 'ADMIN_EMAILS';
@@ -291,8 +292,22 @@ function buildQrUrl_(parentUrl) { return `https://api.qrserver.com/v1/create-qr-
  */
 function rebuildLogFromInput() {
   requireAdmin_();
+  const result = rebuildLog_();
+  const ui = SpreadsheetApp.getUi();
+  if (!result.ok) {
+    ui.alert('縦持ちログを更新できませんでした（ログは変更していません）',
+      '入力シートに重複があります。修正してからもう一度実行してください。\n\n' + formatErrorList_(result.errors),
+      ui.ButtonSet.OK);
+    return;
+  }
+  // 身長・体重の気になる値の件数（読み取りだけ。失敗してもログの更新には影響しない）
+  const notice = typeof measureCheckNotice_ === 'function' ? measureCheckNotice_(result.scanRows) : '';
+  ui.alert('縦持ちログを更新しました。' + notice);
+}
 
-  const result = withDocumentLock_(() => {
+/** 縦持ちログの更新の本体。{ ok: true, scanRows } か { ok: false, errors } を返す（「毎月の作業」画面からも使う） */
+function rebuildLog_() {
+  return withDocumentLock_(() => {
     const ss = getSS_();
     const masterIds = readMasterIdSet_();
     const scan = scanInputSheets_(getInputSheets_());
@@ -322,20 +337,19 @@ function rebuildLogFromInput() {
     }
     SpreadsheetApp.flush();
 
-    PropertiesService.getScriptProperties().setProperty(LOG_UPDATED_AT_PROP, new Date().toISOString());
+    const props = PropertiesService.getScriptProperties();
+    const now = new Date();
+    const thisMonth = Utilities.formatDate(now, 'JST', 'yyyy-MM-dd').slice(0, 7);
+    props.setProperty(LOG_UPDATED_AT_PROP, now.toISOString());
+    props.setProperty(LOG_UPDATED_TIMES_PROP, thisMonth + ':' + (logUpdatedTimes_(thisMonth) + 1));
     return { ok: true, scanRows: scan.rows };
   });
+}
 
-  const ui = SpreadsheetApp.getUi();
-  if (!result.ok) {
-    ui.alert('縦持ちログを更新できませんでした（ログは変更していません）',
-      '入力シートに重複があります。修正してからもう一度実行してください。\n\n' + formatErrorList_(result.errors),
-      ui.ButtonSet.OK);
-    return;
-  }
-  // 身長・体重の気になる値の件数（読み取りだけ。失敗してもログの更新には影響しない）
-  const notice = typeof measureCheckNotice_ === 'function' ? measureCheckNotice_(result.scanRows) : '';
-  ui.alert('縦持ちログを更新しました。' + notice);
+/** ym（今月）にログを更新した回数 */
+function logUpdatedTimes_(ym) {
+  const [m, n] = String(PropertiesService.getScriptProperties().getProperty(LOG_UPDATED_TIMES_PROP) || '').split(':');
+  return m === ym ? Number(n) || 0 : 0;
 }
 
 /************ 入力シートの判定と読み取り ************/

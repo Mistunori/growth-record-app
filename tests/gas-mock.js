@@ -4,7 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const ROOT = path.join(__dirname, '..');
-const FILES = ['main-code', 'add-column-code', 'family-code', 'enroll-code', 'graduate-delete-code', 'measure-check-code', 'class-change-code', 'graduate-print-code', 'lunch-export-code', 'backup-code'];
+const FILES = ['main-code', 'add-column-code', 'family-code', 'enroll-code', 'graduate-delete-code', 'measure-check-code', 'class-change-code', 'graduate-print-code', 'lunch-export-code', 'backup-code', 'monthly-code'];
 const SRC = FILES.map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
 
 function makeSheet(name, grid, log) {
@@ -33,7 +33,7 @@ function makeSheet(name, grid, log) {
     getDataRange() { return sh.getRange(1, 1, Math.max(1, sh.getLastRow()), Math.max(1, sh.getLastColumn())); },
     getRange(r, c, nr = 1, nc = 1) {
       if (typeof r === 'string') {
-        return { protect: () => { const p = makeProtection('RANGE', log, name + '!' + r); protections.push(p); p._list = protections; return p; } };
+        return { activate: () => { sh.activated = r; }, protect: () => { const p = makeProtection('RANGE', log, name + '!' + r); protections.push(p); p._list = protections; return p; } };
       }
       const range = {
         canEdit: () => !sh.readOnly,

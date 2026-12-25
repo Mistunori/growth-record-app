@@ -21,7 +21,7 @@ function makeEnv({email, props, master, log}){
     SpreadsheetApp:{getUi:()=>({alert:(...a)=>alerts.push(a.join('|')),ButtonSet:{}}),flush(){},
       getActiveSpreadsheet:()=>({getSheetByName:n=>sheets[n]||null,getSheets:()=>Object.values(sheets),getOwner:()=>({getEmail:()=>'owner@example.com'}),insertSheet:n=>sheets[n]=sheetFrom(n,[])})},
     LockService:{getDocumentLock:()=>({tryLock:()=>true,releaseLock(){}})},
-    Utilities:{getUuid:()=>crypto.randomUUID()},
+    Utilities:{formatDate:d=>d.toISOString().slice(0,10),getUuid:()=>crypto.randomUUID()},
     console, HtmlService:{}, ScriptApp:{},
   };
   const f=new Function(...Object.keys(ctx), src+'\nreturn {requireAdmin_,ensureTokensAndUrls,rebuildLogFromInput,toNumberOrBlank_,toNumberOrNull_,generateToken_,getDataForFy,addSheet:(n,g)=>{}};');
@@ -82,7 +82,7 @@ function protectEnv(failAdd){
   const ctx={Session:{getActiveUser:()=>({getEmail:()=>'owner@example.com'})},
     PropertiesService:{getScriptProperties:()=>({getProperty:k=>k==='PROTECT_KEEP_EDITORS'?'bot@example.com':null})},
     SpreadsheetApp:{ProtectionType:{SHEET:'s'},getUi:()=>({alert:a=>alerts.push(a)}),getActiveSpreadsheet:()=>({getSheetByName:()=>sh,getOwner:()=>({getEmail:()=>'owner@example.com'})})},
-    LockService:{getDocumentLock:()=>({tryLock:()=>true,releaseLock(){}})},Utilities:{},console,HtmlService:{},ScriptApp:{}};
+    LockService:{getDocumentLock:()=>({tryLock:()=>true,releaseLock(){}})},Utilities:{formatDate:d=>d.toISOString().slice(0,10),},console,HtmlService:{},ScriptApp:{}};
   const api=new Function(...Object.keys(ctx),src+'\nreturn {protectMasterSheet};')(...Object.values(ctx));
   return {api,log,get removed(){return removed;},alerts};
 }

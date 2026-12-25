@@ -1,0 +1,243 @@
+/**
+ * monthly-code.gs
+ * 毎月の作業をまとめた画面（📏 成長記録 → 毎月の作業）
+ *
+ * - クラスごとに「入力した人数」と「保護者ページに反映した人数」を出し、入力が終わった分から何度でも反映できる。
+ *   反映は「縦持ちログ更新」と同じ処理（rebuildLog_）で、いつも全クラス分をまとめて作り直す。
+ * - 画面を開いただけでは何も書き込まない。入力シートの値も書き換えない（直すときは、そのセルを開くだけ）。
+ * - 「今月は測らない」とわんぱくランチの取り込み済みの印は、月ごとのスクリプトプロパティに残す（child_id だけ。氏名は残さない）。
+ * - 公開関数（末尾 _ なし）はすべて冒頭で requireAdmin_() を通す。画面には token・parent_url・QRコードURL を送らない。
+ */
+
+const MONTHLY_STATE_PREFIX = 'MONTHLY_WORK_'; // + YYYY-MM
+
+/************ 画面 ************/
+function openMonthlyDialog() {
+  requireAdmin_();
+  const html = HtmlService.createTemplateFromFile('monthly-dialog').evaluate().setWidth(900).setHeight(680);
+  SpreadsheetApp.getUi().showModalDialog(html, '毎月の作業');
+}
+
+/**
+ * 画面に出す内容。ym は 'YYYY-MM'（空なら今月）。選べるのは今月と先月。
+ * classes: [{ name, total, done, fresh, skipped, left, kids }]
+ *   done=反映済み / fresh=まだ反映していない / left=身長と体重がそろっていない（「今月は測らない」を除く）
+ *   kids はそろっていない園児だけ: { cid, name, note, skipped, fresh, sheet, cell }
+ */
+function getMonthlyWork(ym) {
+  requireAdmin_();
+  const target = monthlyYm_(ym);
+  const scan = scanInputSheets_(getInputSheets_());
+  const rows = uniqueMasterRows_();
+  const built = buildLogRows_(scan.rows, new Set(rows.map(r => r.cid)));
+  const errors = scan.errors.concat(built.errors);
+  if (errors.length) throw new Error('入力シートに重複があります。直してから開き直してください。\n' + formatErrorList_(errors));
+
+  const state = readMonthlyState_(target);
+  const diff = monthlyLogDiff_(built.out);
+  const isFresh = cid => diff.has(cid + '|' + target);
+  const active = rows.filter(r => !r.graduated);
+  const status = monthlyChildren_(active, scan.rows, target);
+  const skip = new Set(state.skip);
+
+  const classes = new Map();
+  let freshShown = 0;
+  sortByInputOrder_(active, scan.rows).forEach(r => {
+    const name = r.cls || '（クラスなし）';
+    if (!classes.has(name)) classes.set(name, { name, total: 0, done: 0, fresh: 0, skipped: 0, left: 0, kids: [] });
+    const c = classes.get(name), s = status.get(r.cid), fresh = isFresh(r.cid);
+    const skipped = !s.complete && skip.has(r.cid);
+    c.total++;
+    if (fresh) { c.fresh++; freshShown++; } else if (s.complete) c.done++;
+    if (s.complete) return;
+    if (skipped) c.skipped++; else c.left++;
+    c.kids.push({ cid: r.cid, name: normalizeName_(r.name), note: s.note, skipped, fresh, sheet: s.sheet, cell: s.cell });
+  });
+
+  const props = PropertiesService.getScriptProperties();
+  const iso = props.getProperty(LOG_UPDATED_AT_PROP);
+  const thisMonth = monthlyThisMonth_();
+  return {
+    ym: target,
+    months: [thisMonth, previousYm_(thisMonth)],
+    classes: [...classes.values()],
+    otherFresh: diff.size - freshShown, // ほかの月の直した値や、卒園児の値
+    updatedAt: iso ? Utilities.formatDate(new Date(iso), 'JST', 'M月d日 H:mm') : '',
+    updatedTimes: logUpdatedTimes_(thisMonth),
+    noColumn: status.noColumn,
+    check: monthlyCheck_(scan.rows, target),
+    lunch: { doneAt: state.lunchAt || '', changed: !!state.lunchAt && state.lunchSig !== status.signature },
+    backup: monthlyBackup_(),
+  };
+}
+
+/** 保護者ページに反映する（縦持ちログ更新と同じ）。反映したあとの画面の内容を返す */
+function reflectMonthlyLog(ym) {
+  requireAdmin_();
+  const target = monthlyYm_(ym);
+  const r = rebuildLog_();
+  if (!r.ok) throw new Error('反映できませんでした（保護者ページは変わっていません）。入力シートの重複を直してください。\n' + formatErrorList_(r.errors));
+  return getMonthlyWork(target);
+}
+
+/** 「今月は測らない」を付ける・外す */
+function setMonthlySkip(ym, cid, on) {
+  requireAdmin_();
+  const target = monthlyYm_(ym);
+  const id = normalizeId_(cid);
+  if (!uniqueMasterRows_().some(r => r.cid === id)) throw new Error('園児が見つかりません。画面を開き直してください。');
+  withDocumentLock_(() => {
+    const s = readMonthlyState_(target);
+    s.skip = s.skip.filter(x => x !== id);
+    if (on === true) s.skip.push(id);
+    writeMonthlyState_(target, s);
+  });
+  return getMonthlyWork(target);
+}
+
+/** わんぱくランチに取り込んだ印を付ける・外す。そのときの値を控え、あとで変わったら知らせる */
+function setMonthlyLunchDone(ym, on) {
+  requireAdmin_();
+  const target = monthlyYm_(ym);
+  withDocumentLock_(() => {
+    const s = readMonthlyState_(target);
+    delete s.lunchAt;
+    delete s.lunchSig;
+    if (on === true) {
+      const active = uniqueMasterRows_().filter(r => !r.graduated);
+      s.lunchAt = Utilities.formatDate(new Date(), 'JST', 'M月d日 H:mm');
+      s.lunchSig = monthlyChildren_(active, scanInputSheets_(getInputSheets_()).rows, target).signature;
+    }
+    writeMonthlyState_(target, s);
+  });
+  return getMonthlyWork(target);
+}
+
+/** 「この値で正しい」。身長・体重チェックの「確認済み」と同じ控えに残す */
+function confirmMonthlyValue(ym, key) {
+  requireAdmin_();
+  const target = monthlyYm_(ym);
+  withDocumentLock_(() => {
+    const x = collectMeasureReport_(false).issues.find(i => i.key === key);
+    if (!x) throw new Error('値が変わっています。画面を開き直してください。');
+    if (!x.canConfirm) throw new Error('数字として読めない値は、入力シートで直してください。');
+    saveMeasureConfirmed_([{ key: x.key, cid: x.cid, ym: x.ym, metric: MEASURE_LABEL[x.metric], value: x.value }]);
+  });
+  return getMonthlyWork(target);
+}
+
+/** 入力シートのセルを開く（画面はこのあと閉じる） */
+function showMonthlyCell(sheetName, cell) {
+  requireAdmin_();
+  const sh = getInputSheets_().find(s => s.getName() === sheetName);
+  if (!sh || !/^[A-Z]{1,3}[1-9]\d{0,5}$/.test(String(cell))) throw new Error('入力シートの場所が見つかりません。画面を開き直してください。');
+  getSS_().setActiveSheet(sh);
+  sh.getRange(cell).activate();
+}
+
+/************ 月 ************/
+function monthlyThisMonth_() { return Utilities.formatDate(new Date(), getSS_().getSpreadsheetTimeZone(), 'yyyy-MM-dd').slice(0, 7); }
+
+function previousYm_(ym) {
+  const [y, m] = ym.split('-').map(Number);
+  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
+}
+
+function monthlyYm_(ym) {
+  const now = monthlyThisMonth_();
+  const target = ym ? String(ym) : now;
+  if (target !== now && target !== previousYm_(now)) throw new Error('選べるのは今月と先月です。画面を開き直してください。');
+  return target;
+}
+
+/************ 集計（読み取りだけ） ************/
+/**
+ * 園児ごとの、その月の入力の様子。child_id → { complete, note, sheet, cell }
+ * noColumn: その月の列が無い入力シートの名前 / signature: その月の全員の値をまとめた控え
+ */
+function monthlyChildren_(active, scanRows, ym) {
+  const byId = new Map(scanRows.map(r => [r.cid, r]));
+  const map = new Map();
+  const noColumn = new Set();
+  const values = [];
+  active.forEach(r => {
+    const row = byId.get(r.cid);
+    if (!row) { map.set(r.cid, { complete: false, note: '入力シートに行がありません', sheet: '', cell: '' }); return; }
+    const m = row.months.find(x => x.ym === ym);
+    if (!m) {
+      noColumn.add(row.sheet);
+      map.set(r.cid, { complete: false, note: 'この月の列がまだありません', sheet: row.sheet, cell: 'A' + row.rowNum });
+      return;
+    }
+    const cells = { h: parseMeasure_(row.values[m.hCol]), w: parseMeasure_(row.values[m.wCol]) };
+    const has = k => !cells[k].blank && cells[k].value !== null && cells[k].value !== 0;
+    values.push([r.cid, has('h') ? cells.h.value : null, has('w') ? cells.w.value : null]);
+    const lacking = ['h', 'w'].filter(k => !has(k));
+    const bad = lacking.filter(k => !cells[k].blank && cells[k].value === null);
+    let note = '';
+    if (bad.length) note = bad.map(k => MEASURE_LABEL[k]).join('・') + 'が数字として読めません';
+    else if (lacking.length === 1) note = `${MEASURE_LABEL[lacking[0] === 'h' ? 'w' : 'h']}は入力済み。${MEASURE_LABEL[lacking[0]]}がまだです`;
+    else if (lacking.length) note = '身長・体重がまだです';
+    const at = (bad[0] || lacking[0]) === 'w' ? m.wCol : m.hCol;
+    map.set(r.cid, { complete: !lacking.length, note, sheet: row.sheet, cell: columnLetter_(at) + row.rowNum });
+  });
+  values.sort((a, b) => compareCid_(a[0], b[0]));
+  return Object.assign(map, { noColumn: [...noColumn], signature: sha256Hex_(values) });
+}
+
+/** 入力シートの並び順（行の無い園児は最後）。クラスもこの順に出る */
+function sortByInputOrder_(rows, scanRows) {
+  const order = new Map(scanRows.map((r, i) => [r.cid, i]));
+  const at = r => (order.has(r.cid) ? order.get(r.cid) : Infinity);
+  return rows.slice().sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b)));
+}
+
+/** 入力シートから作るログ（out）と今のログで、値が違う 'child_id|年月' の Set（消した値も含む） */
+function monthlyLogDiff_(out) {
+  const sh = getSS_().getSheetByName(SHEET_LOG);
+  const text = r => JSON.stringify([toNumberOrNull_(r[2]), toNumberOrNull_(r[3])]);
+  const old = new Map();
+  if (sh && sh.getLastRow() > 1) {
+    sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues().forEach(r => {
+      if (!isBlankValue_(r[0])) old.set(normalizeId_(r[0]) + '|' + ymToYYYYMM_(r[1]), text(r));
+    });
+  }
+  const diff = new Set();
+  out.forEach(r => {
+    const key = r[0] + '|' + r[1];
+    if (old.get(key) !== text(r)) diff.add(key);
+    old.delete(key);
+  });
+  old.forEach((v, key) => diff.add(key));
+  return diff;
+}
+
+/** その月の気になる値。片方だけの入力はクラスの一覧に出るので除く。others はほかの月の件数 */
+function monthlyCheck_(scanRows, ym) {
+  const issues = collectMeasureReport_(false, scanRows).issues;
+  const mine = issues.filter(x => x.ym === ym && x.key.split('|')[3] !== 'missing');
+  return {
+    others: issues.filter(x => x.ym !== ym).length,
+    items: mine.map(x => ({
+      key: x.key, error: x.level === MEASURE_ERROR, level: x.level, name: x.name, cls: x.cls, label: MEASURE_LABEL[x.metric],
+      value: String(x.value), unit: x.canConfirm ? MEASURE_UNIT[x.metric] : '', prev: x.prev, reason: x.reason,
+      canConfirm: x.canConfirm, sheet: x.sheet, cell: x.cell,
+    })),
+  };
+}
+
+/** 自動バックアップが動いているか。backup-code を入れていなければ null */
+function monthlyBackup_() {
+  if (typeof BACKUP_TRIGGER_PROP === 'undefined') return null;
+  const props = PropertiesService.getScriptProperties();
+  return { on: !!props.getProperty(BACKUP_TRIGGER_PROP), hour: BACKUP_HOUR };
+}
+
+/************ 月ごとの控え ************/
+function readMonthlyState_(ym) {
+  const s = JSON.parse(PropertiesService.getScriptProperties().getProperty(MONTHLY_STATE_PREFIX + ym) || '{}');
+  return Object.assign(s, { skip: Array.isArray(s.skip) ? s.skip : [] });
+}
+function writeMonthlyState_(ym, s) {
+  PropertiesService.getScriptProperties().setProperty(MONTHLY_STATE_PREFIX + ym, JSON.stringify(s));
+}

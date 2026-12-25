@@ -480,7 +480,7 @@ const mi = (name, birthday, cls, extra = {}) => Object.assign({ name, birthday, 
   assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(html));
   assert(!/token|parent_url|QRコードURL/.test(html.replace('token などは届かない', '')));
   const { SRC } = require('./gas-mock');
-  const menu = SRC.slice(SRC.indexOf("createMenu('🌱 新入園')"), SRC.indexOf('.addToUi()', SRC.indexOf("createMenu('🌱 新入園')")));
+  const menu = SRC.slice(SRC.indexOf("createMenu('🌱 新入園')"), SRC.indexOf(';', SRC.indexOf("createMenu('🌱 新入園')")));
   assert.deepStrictEqual([...menu.matchAll(/addItem\('([^']+)', '([^']+)'\)/g)].map(m => m[2]), ['openEnrollModalDialog', 'openEnrollDialog']);
   assert.match(menu, /addItem\('新入園を登録', 'openEnrollModalDialog'\)/);
 }

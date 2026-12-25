@@ -206,7 +206,7 @@ for (const email of ['', 'staff@example.com']) {
 // ---- メニュー: 兄弟グループ管理と確認用メニューだけ ----
 {
   const { SRC } = require('./gas-mock');
-  const menu = SRC.slice(SRC.indexOf("createMenu('👪 兄弟管理')"), SRC.indexOf('.addToUi()', SRC.indexOf("createMenu('👪 兄弟管理')")));
+  const menu = SRC.slice(SRC.indexOf("createMenu('👪 兄弟管理')"), SRC.indexOf(';', SRC.indexOf("createMenu('👪 兄弟管理')")));
   assert.deepStrictEqual([...menu.matchAll(/addItem\('[^']+', '([^']+)'\)/g)].map(m => m[1]),
     ['openFamilyManagerDialog', 'saveSiblingSnapshot', 'compareSiblingSnapshot', 'verifyFamilyIdSiblings']);
 }
