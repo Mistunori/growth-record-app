@@ -10,17 +10,15 @@
 function onOpen() {
   const ui = SpreadsheetApp.getUi();
 
-  ui.createMenu('★年度更新管理')
+  const yearly = ui.createMenu('★年度更新管理')
     .addItem('各クラスに翌年度の列を追加', 'addNewFiscalYearColumns')
-    .addItem('クラス替え・進級', 'openClassChangeDialog')
-    .addToUi();
+    .addItem('クラス替え・進級', 'openClassChangeDialog');
 
-  ui.createMenu('★整列')
+  const sorting = ui.createMenu('★整列')
     .addItem('クラス順に並べ替え', 'sortInputSheets')
-    .addItem('名前・クラスを最新に更新', 'fillFormulas')
-    .addToUi();
+    .addItem('名前・クラスを最新に更新', 'fillFormulas');
 
-  ui.createMenu('📋 管理')
+  const manage = ui.createMenu('📋 管理')
     .addItem('トークン・URL発行', 'ensureTokensAndUrls')
     .addItem('縦持ちログ更新', 'rebuildLogFromInput')
     .addItem('園児マスターを保護', 'protectMasterSheet')
@@ -30,32 +28,40 @@ function onOpen() {
     .addItem('身長・体重チェック', 'runMeasureCheck')
     .addItem('身長・体重チェック（全期間）', 'runMeasureCheckAll')
     .addItem('わんぱくランチに身長・体重を取り込む', 'openLunchExportDialog')
-    .addItem('管理者チェック（自分の権限を確認）', 'checkAdminStatus')
-    .addToUi();
+    .addItem('管理者チェック（自分の権限を確認）', 'checkAdminStatus');
 
-  ui.createMenu('🌱 新入園')
+  const enroll = ui.createMenu('🌱 新入園')
     .addItem('新入園を登録', 'openEnrollModalDialog')
     .addSeparator()
-    .addItem('途中で止まった登録を再開（確認画面）', 'openEnrollDialog')
-    .addToUi();
+    .addItem('途中で止まった登録を再開（確認画面）', 'openEnrollDialog');
 
-  ui.createMenu('🎓 卒園児')
+  const graduate = ui.createMenu('🎓 卒園児')
     .addItem('卒園児の成長記録を印刷（A4）', 'openGraduatePrintDialog')
     .addSeparator()
-    .addItem('卒園児の記録を削除', 'openGraduateDeleteDialog')
-    .addToUi();
+    .addItem('卒園児の記録を削除', 'openGraduateDeleteDialog');
 
-  ui.createMenu('👪 兄弟管理')
+  const family = ui.createMenu('👪 兄弟管理')
     .addItem('兄弟グループ管理', 'openFamilyManagerDialog')
     .addSeparator()
     .addItem('スナップショット保存', 'saveSiblingSnapshot')
     .addItem('スナップショットと比較', 'compareSiblingSnapshot')
-    .addItem('family_id の兄弟チェック（旧リンクと比較）', 'verifyFamilyIdSiblings')
-    .addToUi();
+    .addItem('family_id の兄弟チェック（旧リンクと比較）', 'verifyFamilyIdSiblings');
 
-  ui.createMenu('💾 バックアップ')
+  const backup = ui.createMenu('💾 バックアップ')
     .addItem('今すぐバックアップ', 'runBackupNow')
-    .addItem('月末の自動バックアップ（開始・停止）', 'openAutoBackupSetting')
+    .addItem('月末の自動バックアップ（開始・停止）', 'openAutoBackupSetting');
+
+  // 上のバーに入りきらなくなるため、メニューは1つにまとめて、種類ごとに中で分ける
+  ui.createMenu('📏 成長記録')
+    .addItem('毎月の作業', 'openMonthlyDialog')
+    .addSeparator()
+    .addSubMenu(manage)
+    .addSubMenu(enroll)
+    .addSubMenu(graduate)
+    .addSubMenu(family)
+    .addSubMenu(yearly)
+    .addSubMenu(sorting)
+    .addSubMenu(backup)
     .addToUi();
 }
 
