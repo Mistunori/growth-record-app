@@ -191,7 +191,7 @@ for (const email of ['', 'staff@example.com']) {
   const e = makeEnv({ extra: { SpreadsheetApp: { getUi: () => ({ createMenu: menu }) } } });
   e.onOpen();
   assert.deepStrictEqual(made.map(m => m.name), ['📏 成長記録']);
-  assert.deepStrictEqual(made[0].items, [['毎月の作業', 'openMonthlyDialog']]);
+  assert.deepStrictEqual(made[0].items, [['毎月の作業', 'openMonthlyDialog'], ['発育の見守りリスト', 'openGrowthWatchDialog']]);
   assert.deepStrictEqual(made[0].subs.map(s => [s.name, s.items.length]),
     [['📋 管理', 9], ['🌱 新入園', 2], ['🎓 卒園児', 2], ['👪 兄弟管理', 4], ['★年度更新管理', 2], ['★整列', 2], ['💾 バックアップ', 2]]);
   made[0].subs.forEach(s => s.items.forEach(([t, f]) => assert.strictEqual(typeof e[f], 'function', t)));

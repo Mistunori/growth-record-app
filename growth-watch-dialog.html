@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<!-- 紙の書体。小さい文字でも読みやすい UD 書体。読み込めないときは、パソコンにある書体で表示する -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&display=swap">
+<style>
+  * { box-sizing: border-box; min-width: 0; }
+  body { font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic", sans-serif; font-size: 14px; color: #222; margin: 0; padding: 12px 16px 60px; background: #faf8f4; line-height: 1.6; }
+  h2, p, ul { margin: 0; }
+  button, select, input[type=text] { font: inherit; border: 1px solid #bfcac3; border-radius: 6px; background: #fff; color: inherit; padding: 6px 12px; min-height: 36px; }
+  input[type=text], select { width: 100%; }
+  button { cursor: pointer; }
+  button:hover:not(:disabled) { background: #eef4f0; }
+  button:disabled { color: #999; cursor: default; }
+  :is(button, select, input):focus-visible { outline: 3px solid #5fae84; outline-offset: 2px; }
+  button.primary { background: #2e7d52; border-color: #2e7d52; color: #fff; font-weight: bold; }
+  button.primary:hover:not(:disabled) { background: #1e6040; }
+  button.primary:disabled { background: #9dbfac; border-color: #9dbfac; color: #fff; }
+  .bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; margin-bottom: 10px; }
+  .top { position: sticky; top: 0; z-index: 2; background: #faf8f4; padding: 8px 0; margin-top: -12px; }
+  section { background: #fff; border: 1px solid #dbe3de; border-radius: 8px; padding: 12px 16px; margin-bottom: 10px; }
+  h2 { font-size: 17px; line-height: 1.4; }
+  h2 b { font-size: 21px; margin-left: 6px; }
+  .sub { font-size: 13px; color: #5c635f; }
+  .errors { color: #b00020; white-space: pre-line; }
+  .errors:not(:empty) { margin-bottom: 10px; }
+  .note { background: #fff3d6; color: #7a4a00; border-radius: 6px; padding: 8px 12px; margin-bottom: 10px; }
+  .kids { list-style: none; padding: 0; margin-top: 8px; }
+  .kids li { display: grid; grid-template-columns: 36px minmax(0, 1fr) 200px 132px; gap: 6px 12px; align-items: center; border-top: 1px solid #e6ece8; padding: 9px 0; }
+  .check { display: grid; place-items: center; width: 36px; height: 36px; cursor: pointer; }
+  input[type=checkbox] { width: 20px; height: 20px; margin: 0; accent-color: #2e7d52; }
+  .name { font-size: 16px; font-weight: bold; margin-right: 8px; }
+  .memo { font-size: 13px; color: #1e6040; font-weight: bold; }
+  .odd { font-size: 13px; color: #7a4a00; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+  .edit { grid-column: 2 / -1; display: flex; gap: 8px; }
+  .add { display: grid; grid-template-columns: 2fr 3fr auto; gap: 8px; border-top: 1px solid #e6ece8; margin-top: 8px; padding-top: 10px; }
+  .gauge { display: block; width: 100%; }
+  .rules { padding-left: 1.4em; }
+  details { margin-top: 6px; }
+  summary { cursor: pointer; }
+  .foot { text-align: right; }
+  .hidden { display: none !important; }
+  .busy { opacity: .55; pointer-events: none; }
+  #say { position: fixed; left: 16px; right: 16px; bottom: 10px; background: #222; color: #fff; border-radius: 6px; padding: 8px 14px; }
+  #say:empty { display: none; }
+
+  /* 紙。画面でも紙と同じ寸法（mm）で出す。余白は紙の内側で取る（用紙の縁の余白を 0 にすると、ブラウザが日付や URL を刷り込まない） */
+  .sheet { display: block; width: 210mm; height: 296mm; margin: 0 auto 14px; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.2); font-family: "BIZ UDPGothic", "BIZ UDPゴシック", "Yu Gothic", "Hiragino Sans", Meiryo, sans-serif; fill: #1b1b1b; }
+  .halo { stroke: #fff; stroke-width: 9; paint-order: stroke; stroke-linejoin: round; }
+  @page { size: A4 portrait; margin: 0; }
+  @media print {
+    html, body { margin: 0; padding: 0; background: #fff; }
+    .noprint { display: none !important; }
+    .sheet { margin: 0; box-shadow: none; break-after: page; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .sheet:last-child { break-after: auto; }
+  }
+  @media (max-width: 680px) { .kids li { grid-template-columns: 36px minmax(0, 1fr); } .kids .gauge, .kids .buttons { grid-column: 2; max-width: 240px; } .edit { grid-column: 1 / -1; } .add { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div id="error" class="errors noprint" role="alert"></div>
+<div id="list" class="noprint"><p>読み込み中…</p></div>
+<div id="paper" class="hidden">
+  <div class="bar top noprint"><b id="paperTitle"></b><span class="buttons"><button id="backBtn" type="button">リストに戻る</button><button id="printBtn" type="button" class="primary">印刷する</button></span></div>
+  <p class="sub noprint" style="margin-bottom:10px">A4の縦で、1人1枚です。印刷の画面では、倍率を「100%」（既定）、余白を「なし」か「既定」にしてください。</p>
+  <div id="sheets"></div>
+</div>
+<div class="foot noprint"><button id="closeBtn" type="button">閉じる</button></div>
+<div id="say" class="noprint" role="status"></div>
+
+<script>
+  // 判定はサーバー（getGrowthWatch）が行う。名前やメモは、すべて文字として画面に入れる。
+  let data = null, busy = false, timer = 0, editing = '', scrollBack = 0;
+  const unchecked = new Set(); // 印刷しない園児
+  const $ = id => document.getElementById(id);
+  const METRICS = {
+    h: { label: '身長', unit: 'cm', color: '#1f5fa8', band: '#dbe7f5' },
+    w: { label: '体重', unit: 'kg', color: '#c2541b', band: '#fae3d5' },
+  };
+  const GROUPS = [
+    ['out', '帯から外れている子', '一番新しい身長か体重が、標準の範囲（3〜97%）の外にある子です。'],
+    ['soon', '外れそうな子', '今は帯の中ですが、動きが気になる子です。'],
+    ['flag', '園で指定した子', '数値に関係なく、園で選んだ子です。'],
+  ];
+
+  function el(tag, cls, ...children) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    children.forEach(c => { if (c != null && c !== '') e.appendChild(typeof c === 'object' ? c : document.createTextNode(String(c))); });
+    return e;
+  }
+  function svg(tag, attrs, text) {
+    const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    Object.keys(attrs).forEach(k => e.setAttribute(k, attrs[k]));
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function button(text, cls, fn) { const b = el('button', cls, text); b.type = 'button'; b.addEventListener('click', fn); return b; }
+  const ymText = ym => Number(ym.slice(0, 4)) + '年' + Number(ym.slice(5)) + '月';
+  const ageText = a => Math.floor(a / 12) + '歳' + a % 12 + 'か月';
+  const lastOf = (c, k) => c.points.filter(p => p[k] !== null).pop() || null;
+
+  function say(text) { clearTimeout(timer); $('say').textContent = text || ''; if (text) timer = setTimeout(() => say(''), 6000); }
+  function setBusy(on) { busy = on; $('list').classList.toggle('busy', on); $('list').setAttribute('aria-busy', on); }
+  function call(fn, args, message) {
+    if (busy) return;
+    $('error').textContent = '';
+    say('');
+    setBusy(true);
+    google.script.run
+      .withSuccessHandler(res => { setBusy(false); data = res; editing = ''; render(); say(message); })
+      .withFailureHandler(e => { setBusy(false); if (!data) $('list').textContent = ''; $('error').textContent = e.message || String(e); window.scrollTo(0, 0); })[fn](...args);
+  }
+
+  // ---- リスト ----
+  /** 帯の中の位置。白い丸が半年前、塗った丸が今 */
+  function gauge(c) {
+    const root = svg('svg', { viewBox: '0 0 176 50', class: 'gauge', role: 'img', 'aria-label': '標準の範囲の中の位置' });
+    const X = z => 105 + Math.max(-3, Math.min(3, z)) * 22, EDGE = 1.881;
+    ['h', 'w'].forEach((k, i) => {
+      const g = c.gauge[k], M = METRICS[k], y = 12 + i * 24;
+      if (!g) return;
+      const add = (t, a, s) => root.appendChild(svg(t, a, s));
+      add('text', { x: 0, y: y + 4.5, 'font-size': 12.5, fill: '#222' }, M.label);
+      add('line', { x1: 39, x2: 171, y1: y, y2: y, stroke: '#dfe3e0', 'stroke-width': 2 });
+      add('rect', { x: X(-EDGE), y: y - 6, width: X(EDGE) - X(-EDGE), height: 12, rx: 2, fill: M.band });
+      add('line', { x1: X(0), x2: X(0), y1: y - 6, y2: y + 6, stroke: '#fff', 'stroke-width': 1.5 });
+      if (g.before !== null) {
+        add('line', { x1: X(g.before), x2: X(g.now), y1: y, y2: y, stroke: M.color, 'stroke-width': 1.5 });
+        add('circle', { cx: X(g.before), cy: y, r: 3.4, fill: '#fff', stroke: M.color, 'stroke-width': 1.5 });
+      }
+      add('circle', { cx: X(g.now), cy: y, r: 5, fill: M.color, stroke: '#fff' });
+    });
+    return root;
+  }
+
+  const canPrint = c => c.byAge;
+  const chosen = () => GROUPS.flatMap(([k]) => data.children.filter(c => c.kind === k && canPrint(c) && !unchecked.has(c.cid)));
+
+  function kidRow(c) {
+    const box = el('input');
+    box.type = 'checkbox';
+    box.checked = canPrint(c) && !unchecked.has(c.cid);
+    box.disabled = !canPrint(c);
+    box.setAttribute('aria-label', c.name + 'さんを印刷する');
+    box.addEventListener('change', () => { if (box.checked) unchecked.delete(c.cid); else unchecked.add(c.cid); updateCount(); });
+    const age = c.byAge ? ageText(c.points[c.points.length - 1].age) : '';
+    const old = c.last && c.last !== data.newest ? '（' + ymText(c.last) + 'の記録）' : '';
+    const text = el('div', '', el('span', 'name', c.name), el('span', 'sub', [c.class, age].filter(Boolean).join('　') + old));
+    c.why.forEach(t => text.appendChild(el('p', '', t)));
+    if (c.flag && c.kind !== 'flag') text.appendChild(el('p', 'memo', '園でも指定しています'));
+    if (c.memo && editing !== c.cid) text.appendChild(el('p', 'memo', 'メモ: ' + c.memo));
+    if (c.unjudged) text.appendChild(el('p', 'odd', '標準と比べられません（' + c.unjudged + '）'));
+    c.notes.forEach(t => text.appendChild(el('p', 'odd', t)));
+
+    const graph = button('グラフ', '', () => openPaper([c]));
+    graph.disabled = !canPrint(c);
+    const edit = button('メモ', '', () => { editing = editing === c.cid ? '' : c.cid; render(); const i = $('memoEdit'); if (i) i.focus(); });
+    const buttons = el('div', 'buttons', graph, edit);
+    if (c.flag) buttons.appendChild(button('指定を外す', '', () => call('saveGrowthWatchMark', [c.cid, false, c.memo], c.name + 'さんの指定を外しました。' + (c.memo ? 'メモは残してあります。' : ''))));
+    const li = el('li', '', el('label', 'check', box), text, gauge(c), buttons);
+    if (editing === c.cid) {
+      const input = memoInput(c.memo);
+      input.id = 'memoEdit';
+      const save = () => call('saveGrowthWatchMark', [c.cid, c.flag, input.value], 'メモを保存しました。');
+      input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) save(); });
+      li.appendChild(el('div', 'edit', input, button('保存', 'primary', save)));
+    }
+    return li;
+  }
+  function memoInput(value) {
+    const i = el('input');
+    i.type = 'text';
+    i.maxLength = data.memoMax;
+    i.value = value || '';
+    i.placeholder = '先生に伝えたいこと（紙にも載ります）';
+    i.setAttribute('aria-label', 'メモ');
+    return i;
+  }
+
+  function addForm() {
+    const who = el('select'), memo = memoInput('');
+    const kids = data.others.concat(data.children.filter(c => !c.flag));
+    who.appendChild(el('option', '', '園児を選ぶ'));
+    who.firstChild.value = '';
+    kids.forEach(k => { const o = el('option', '', [k.class, k.name].filter(Boolean).join('　')); o.value = k.cid; who.appendChild(o); });
+    who.setAttribute('aria-label', '指定する園児');
+    // 前に書いたメモがあれば出す（出さないと、気づかないまま上書きしてしまう）
+    who.addEventListener('change', () => { const k = kids.find(x => x.cid === who.value); memo.value = k ? k.memo : ''; });
+    return el('div', 'add', who, memo, button('リストに加える', '', () => {
+      const k = kids.find(x => x.cid === who.value);
+      if (!k) { say('園児を選んでください。'); return; }
+      unchecked.delete(k.cid);
+      call('saveGrowthWatchMark', [k.cid, true, memo.value], k.name + 'さんをリストに加えました。');
+    }));
+  }
+
+  function rules() {
+    const ol = el('ol', 'rules sub', el('li', '', 'このまま進むと、3か月以内に帯の外へ出そうな子（直近6か月の動きから）'), el('li', '', '半年で、基準の線（3・10・25・50・75・90・97%）を2本以上またいだ子'));
+    return el('details', 'sub', el('summary', '', '「外れそう」の基準'), ol);
+  }
+
+  function updateCount() {
+    const n = chosen().length;
+    $('openBtn').textContent = '選んだ' + n + '名の紙を見る';
+    $('openBtn').disabled = !n;
+  }
+  function render() {
+    const root = $('list');
+    root.textContent = '';
+    const open = button('', 'primary', () => openPaper(chosen()));
+    open.id = 'openBtn';
+    root.appendChild(el('div', 'bar', el('span', 'sub', (data.newest ? ymText(data.newest) + 'までの記録　' : '') + '在園児' + data.total + '名' + (data.updatedAt ? '　' + data.updatedAt + 'に反映した分' : '')), open));
+    if (!data.newest) root.appendChild(el('p', 'note', '記録がありません。先に「毎月の作業」で、保護者ページに反映してください。'));
+    GROUPS.forEach(([kind, title, about]) => {
+      const kids = data.children.filter(c => c.kind === kind);
+      const box = el('section', '', el('h2', '', title, el('b', '', kids.length), '名'), el('p', 'sub', about + (kind === 'out' ? '右の図は、色の付いた帯が標準の範囲、白い丸が半年前、塗った丸が今です。' : '')));
+      if (kids.length) box.appendChild(el('ul', 'kids', ...kids.map(kidRow)));
+      if (kind === 'soon') box.appendChild(rules());
+      if (kind === 'flag') box.appendChild(addForm());
+      root.appendChild(box);
+    });
+    if (data.unjudged.length) {
+      const ul = el('ul', 'rules', ...data.unjudged.map(u => el('li', '', [u.class, u.name].filter(Boolean).join('　') + '：' + u.reason)));
+      root.appendChild(el('details', 'sub', el('summary', '', '標準と比べられなかった園児 ' + data.unjudged.length + '名'), ul));
+    }
+    root.appendChild(el('p', 'sub', '先生に見てもらうきっかけにするリストで、診断ではありません。数値は、保護者ページに反映した記録を使っています。'));
+    updateCount();
+  }
+
+  // ---- 紙 ----
+  function openPaper(kids) {
+    scrollBack = window.scrollY;
+    $('error').textContent = '';
+    say('');
+    $('sheets').textContent = '';
+    kids.forEach(c => $('sheets').appendChild(drawSheet(c)));
+    $('paperTitle').textContent = kids.length === 1 ? kids[0].name + 'さんの紙' : '先生に見せる紙　' + kids.length + '枚';
+    $('list').classList.add('hidden');
+    $('paper').classList.remove('hidden');
+    window.scrollTo(0, 0);
+  }
+  function closePaper() {
+    $('paper').classList.add('hidden');
+    $('list').classList.remove('hidden');
+    window.scrollTo(0, scrollBack);
+  }
+
+  /** 文字を、全角を1・半角を0.5と数えて n 文字ごとに折り返す */
+  function wrap(text, n) {
+    const out = [''];
+    let w = 0;
+    [...text].forEach(ch => {
+      const c = /[ -~｡-ﾟ]/.test(ch) ? .5 : 1;
+      if (w + c > n) { out.push(''); w = 0; }
+      out[out.length - 1] += ch;
+      w += c;
+    });
+    return out;
+  }
+
+  /**
+   * 1人分の紙。1つのグラフの上側に身長、下側に体重を載せる。
+   * 寸法は mm で書き、SVG の中では10倍にする。mm のまま3〜4という小さな文字サイズを渡すと、ブラウザによっては文字の間隔や太さが崩れるため。
+   */
+  function drawSheet(c) {
+    const S = 10, n = v => +(v * S).toFixed(1);
+    const root = svg('svg', { viewBox: '0 0 2100 2960', class: 'sheet', role: 'img', 'aria-label': c.name + 'さんの発育の記録' });
+    const text = (x, y, s, size, a) => root.appendChild(svg('text', Object.assign({ x: n(x), y: n(y), 'font-size': n(size) }, a), s));
+    const line = (x1, y1, x2, y2, a) => root.appendChild(svg('line', Object.assign({ x1: n(x1), y1: n(y1), x2: n(x2), y2: n(y2) }, a)));
+    const path = list => list.map((p, i) => (i ? 'L' : 'M') + n(p[0]) + ' ' + n(p[1])).join('');
+    const BOLD = { 'font-weight': 700 };
+
+    // 見出し
+    const newest = c.points[c.points.length - 1];
+    const len = [...c.name].length;
+    text(14, 20, c.name, len > 14 ? 8.4 * 14 / len : 8.4, BOLD);
+    text(196, 14.5, '発育の記録', 4.2, { 'text-anchor': 'end', fill: '#444' });
+    text(196, 20.5, ymText(newest.ym) + 'の測定', 4.2, { 'text-anchor': 'end', fill: '#444' });
+    text(14, 27.5, [c.class, c.gender === 'male' ? '男の子' : c.gender === 'female' ? '女の子' : '', ymText(c.birthday.slice(0, 7)) + '生まれ', ageText(newest.age)].filter(Boolean).join('　'), 4.4);
+    line(14, 31.5, 196, 31.5, { stroke: '#222', 'stroke-width': 3 });
+    ['h', 'w'].forEach((k, i) => {
+      const M = METRICS[k], x = 14 + i * 92, l = lastOf(c, k);
+      text(x, 42, M.label, 4.6);
+      if (!l) { text(x + 13, 42, '記録なし', 4.6); return; }
+      const value = text(x + 12, 42, l[k].toFixed(1), 8.2, BOLD);
+      value.appendChild(svg('tspan', { 'font-size': n(4.6) }, ' ' + M.unit));
+      // 1年前の記録と比べる。無ければ、1年以内でいちばん古い記録
+      const from = c.points.find(p => p[k] !== null && l.age - p.age <= 12);
+      const months = l.age - from.age, d = l[k] - from[k];
+      const notes = l === newest ? [] : [Number(l.ym.slice(5)) + '月'];
+      if (months) notes.push((months === 12 ? '1年' : months + 'か月') + 'で ' + (d < -.04 ? '−' : '+') + Math.abs(d).toFixed(1) + M.unit);
+      text(x + (i ? 90 : 84), 42, notes.join(' '), notes.length > 1 ? 3.6 : 4.1, { 'text-anchor': 'end', fill: '#333' });
+    });
+    const words = c.why.concat(c.memo ? wrap('園のメモ: ' + c.memo, 40) : []).flatMap(t => wrap(t, 41));
+    words.forEach((t, i) => text(14, 50 + i * 5.6, t, 4.3, BOLD));
+
+    // 目盛り。1目盛りは、2歳からは身長5cmと体重2kg、2歳未満は身長2.5cmと体重1kg。
+    // 身長を下から3目盛りずらすと、標準の範囲では体重と重ならない
+    const maxOf = k => Math.max(0, ...c.points.map(p => p[k] || 0));
+    const young = newest.age < 24;
+    const end = young ? 24 : newest.age <= 72 ? 72 : Math.max(84, Math.ceil(newest.age / 12) * 12);
+    const stepH = young ? 2.5 : 5, stepW = young ? 1 : 2;
+    const rows = Math.max(young ? 25 : 21, Math.ceil(3 + (maxOf('h') - 40) / stepH), Math.ceil(maxOf('w') / stepW));
+    const L = 25, R = 187, B = 274, T = 71 + Math.max(0, words.length - 3) * 5.6, u = (B - T) / rows;
+    const X = a => L + a / end * (R - L);
+    const Y = { h: v => B - (3 + (v - 40) / stepH) * u, w: v => B - v / stepW * u };
+
+    const refs = c.gender ? data.refs[c.gender] : null;
+    // 横軸の終わりが基準の点の間にあるときは、その月齢の値を計算して帯を端まで描く
+    const bandOf = k => {
+      const list = refs[k], out = list.filter(r => r.a <= end), next = list[out.length], prev = out[out.length - 1];
+      if (next && prev.a < end) {
+        const f = (end - prev.a) / (next.a - prev.a), mix = p => prev[p] + (next[p] - prev[p]) * f;
+        out.push({ a: end, p3: mix('p3'), p50: mix('p50'), p97: mix('p97') });
+      }
+      return out;
+    };
+    const bands = refs ? { h: bandOf('h'), w: bandOf('w') } : null;
+    const curve = (k, p) => bands[k].map(r => [X(r.a), Y[k](r[p])]);
+    if (bands) ['w', 'h'].forEach(k => root.appendChild(svg('path', { d: path(curve(k, 'p97').concat(curve(k, 'p3').reverse())) + 'Z', fill: METRICS[k].band })));
+
+    const maxLabelW = Math.max(young ? 16 : 28, Math.ceil(maxOf('w') / (stepW * 2)) * stepW * 2);
+    for (let i = 0; i <= rows; i++) {
+      const y = B - i * u, h = 40 + (i - 3) * stepH, w = i * stepW;
+      line(L, y, R, y, { stroke: i ? '#d3d3d1' : '#333', 'stroke-width': i ? 1.6 : 3 });
+      if (i >= 3 && (i - 3) % 2 === 0) text(L - 2, y + 1.5, h, 4.2, { 'text-anchor': 'end' });
+      if (i % 2 === 0 && w <= maxLabelW) text(R + 2, y + 1.5, w, 4.2);
+    }
+    for (let a = 0; a <= end; a += young ? 3 : 6) {
+      const year = a % 12 === 0;
+      line(X(a), T, X(a), B, { stroke: year ? '#aaa' : '#dcdcda', 'stroke-width': 1.6 });
+      if (year) text(X(a), B + 5.8, a / 12 + '歳', 4.4, { 'text-anchor': 'middle' });
+      else if (young) text(X(a), B + 5.8, (a > 12 ? '1歳' : '') + a % 12 + 'か月', 3.5, { 'text-anchor': 'middle', fill: '#444' });
+    }
+    text(14, T - 3, '身長 (cm)', 4.2, BOLD);
+    const wy = Y.w(maxLabelW) - 1.5 * u;
+    text(R + 1.5, wy - 1.5, '体重', 4.2, BOLD);
+    text(R + 1.5, wy + 3.5, '(kg)', 4.2, BOLD);
+
+    if (bands) {
+      ['w', 'h'].forEach(k => ['p3', 'p50', 'p97'].forEach(p => root.appendChild(svg('path', Object.assign(
+        { d: path(curve(k, p)), fill: 'none', stroke: METRICS[k].color, 'stroke-opacity': .75, 'stroke-width': 2.6 }, p === 'p50' ? { 'stroke-dasharray': '16 11' } : {})))));
+    }
+
+    // 園児の記録。白黒で印刷しても分かるよう、身長は丸、体重は四角にする
+    const own = { h: [], w: [] }, tags = [];
+    ['w', 'h'].forEach(k => {
+      const M = METRICS[k];
+      own[k] = c.points.filter(p => p[k] !== null).map(p => [X(p.age), Y[k](p[k])]);
+      if (!own[k].length) return;
+      root.appendChild(svg('path', { d: path(own[k]), fill: 'none', stroke: M.color, 'stroke-width': 7, 'stroke-linejoin': 'round' }));
+      const small = young ? 1.35 : own[k].length > 30 ? .75 : 1;
+      own[k].forEach(([x, y], i) => {
+        const r = i === own[k].length - 1 ? 1.9 : small, a = { fill: M.color, stroke: '#fff', 'stroke-width': 2.5 };
+        root.appendChild(k === 'h' ? svg('circle', Object.assign({ cx: n(x), cy: n(y), r: n(r) }, a))
+          : svg('rect', Object.assign({ x: n(x - r * .9), y: n(y - r * .9), width: n(r * 1.8), height: n(r * 1.8) }, a)));
+      });
+      // 今の値。右に空きがあれば右へ、無ければ線と重ならない左上へ
+      const [x, y] = own[k][own[k].length - 1], v = lastOf(c, k)[k], right = x < R - 47;
+      const mid = bands && bands[k].reduce((a, b) => (Math.abs(b.a - lastOf(c, k).age) < Math.abs(a.a - lastOf(c, k).age) ? b : a)).p50;
+      tags.push({ k, right, x: right ? x + 4 : Math.min(x + 3, R - 1), y: y + (!right || !bands || v >= mid ? -4.5 : 8.5), s: M.label + ' ' + v.toFixed(1) + M.unit });
+    });
+    // 線の名前は、園児の点や今の値と重ならない所に置く。どこも空いていなければ出さない
+    if (bands) {
+      const blocked = (x, y) => ['h', 'w'].some(k => own[k].some(p => Math.hypot(p[0] - x, p[1] - y) < 5.5))
+        || tags.some(t => x > t.x - (t.right ? 5 : 47) && x < t.x + (t.right ? 47 : 5) && Math.abs(y - t.y + 1.5) < 6);
+      ['w', 'h'].forEach(k => [['p97', '97%', -1.2], ['p50', '50%', -1.2], ['p3', '3%', 4.4]].forEach(([p, s, dy]) => {
+        for (const f of [.88, .3, .22, .5, .65, .12]) {
+          const a = Math.min(f * end, 74), i = Math.max(1, bands[k].findIndex(r => r.a >= a)), b0 = bands[k][i - 1], b1 = bands[k][i];
+          const x = X(a), y = Y[k](b0[p] + (b1[p] - b0[p]) * (a - b0.a) / (b1.a - b0.a)) + dy;
+          if (!blocked(x, y - 1.2)) { text(x, y, s, 3.7, { 'text-anchor': 'middle', fill: '#333', class: 'halo' }); break; }
+        }
+      }));
+    }
+    tags.forEach(t => text(t.x, t.y, t.s, 5.6, { 'font-weight': 700, class: 'halo', 'text-anchor': t.right ? 'start' : 'end' }));
+
+    const foot = bands
+      ? ['色の帯は、' + (c.gender === 'male' ? '男の子' : '女の子') + 'の標準の範囲（3〜97%）' + (end > 78 ? '。6歳6か月まで' : '') + '。点線は中央値（50%）。', '出典: こども家庭庁「令和5年度 乳幼児身体発育調査」']
+      : ['性別が入っていないため、標準の範囲は出していません。'];
+    foot.forEach((t, i) => text(14, 285.5 + i * 5, t, 3.7, { fill: '#444' }));
+    return root;
+  }
+
+  $('backBtn').addEventListener('click', closePaper);
+  $('closeBtn').addEventListener('click', () => google.script.host.close());
+  $('printBtn').addEventListener('click', async () => {
+    if (document.fonts) await document.fonts.ready; // 書体が届く前に印刷すると、別の書体で出る
+    window.print();
+  });
+  call('getGrowthWatch', []);
+</script>
+</body>
+</html>
